@@ -5,6 +5,7 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
+import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
 import "./libraries/ECCAccumulator.sol";
 
 /**
@@ -26,6 +27,7 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
     struct PlasmaBlock {
         uint256 blockNumber;
         ECCAccumulator.Point accumulatorValue;
+        bytes32 merkleRoot;
         uint256 timestamp;
         address operator;
         uint256 transactionCount;
@@ -89,7 +91,8 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
 
     event BlockSubmitted(
         uint256 indexed blockNumber,
-        ECCAccumulator.Point accumulatorValue
+        ECCAccumulator.Point accumulatorValue,
+        bytes32 merkleRoot
     );
 
     event UtxoSpentSynced(
@@ -216,10 +219,14 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
 
     /**
      * @dev Submit block dari Plasma operator
-     * Block berisi accumulator value dari semua transaksi termasuk UTXO
+     * Block berisi accumulator value dari semua transaksi termasuk UTXO,
+     * serta Merkle root (sound inclusion commitment dipakai startExit/challenge).
+     * ECC accumulatorValue tetap disimpan sebagai O(1) commitment (lihat
+     * docs/paper2-security-qa.md Q2) tapi bukan lagi satu-satunya gerbang exit.
      */
     function submitBlock(
         ECCAccumulator.Point memory accumulatorValue,
+        bytes32 merkleRoot,
         uint256 transactionCount
     ) external onlyOperator {
         currentPlasmaBlock++;
@@ -229,12 +236,13 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
         plasmaBlocks[currentPlasmaBlock] = PlasmaBlock({
             blockNumber: currentPlasmaBlock,
             accumulatorValue: accumulatorValue,
+            merkleRoot: merkleRoot,
             timestamp: block.timestamp,
             operator: msg.sender,
             transactionCount: transactionCount
         });
 
-        emit BlockSubmitted(currentPlasmaBlock, accumulatorValue);
+        emit BlockSubmitted(currentPlasmaBlock, accumulatorValue, merkleRoot);
     }
 
     /**
@@ -334,12 +342,17 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
 
     /**
      * @dev Start exit process for a UTXO
-     * User must prove UTXO inclusion in a block using witness
+     * User must prove UTXO inclusion in a block using a Merkle inclusion
+     * proof (sound — see docs/paper2-security-qa.md). The ECC witness check
+     * is retained for O(1)-commitment comparison with Paper 1 but is NOT
+     * relied upon for exit authorization, since it is forgeable by anyone
+     * (witness' = A - e'*G always verifies against the additive accumulator).
      */
     function startExit(
         bytes32 utxoId,
         uint256 blockNumber,
-        ECCAccumulator.Point memory witness
+        ECCAccumulator.Point memory witness,
+        bytes32[] calldata merkleProof
     ) external nonReentrant {
         UTXO storage utxo = utxos[utxoId];
 
@@ -351,10 +364,18 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
         require(!exitedUtxos[utxoId], "UTXO already has pending exit");
         require(blockNumber <= currentPlasmaBlock, "Invalid block number");
 
-        // Get block accumulator and verify inclusion
-        ECCAccumulator.Point memory blockAccumulator = plasmaBlocks[blockNumber].accumulatorValue;
+        PlasmaBlock storage plasmaBlock = plasmaBlocks[blockNumber];
+
+        // Sound membership gate: Merkle inclusion proof against the block's root.
         require(
-            ECCAccumulator.verifyWithAccumulator(utxoId, witness, blockAccumulator),
+            MerkleProof.verify(merkleProof, plasmaBlock.merkleRoot, utxoId),
+            "Invalid Merkle inclusion proof"
+        );
+
+        // Legacy ECC witness check retained for benchmarking purposes only —
+        // does NOT provide membership soundness (kept non-blocking on its own).
+        require(
+            ECCAccumulator.verifyWithAccumulator(utxoId, witness, plasmaBlock.accumulatorValue),
             "Invalid UTXO proof"
         );
 
@@ -419,13 +440,15 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
      * Anyone can challenge by providing:
      * 1. The spending transaction hash
      * 2. Block number where spending occurred
-     * 3. Witness proving inclusion in that block
+     * 3. Merkle inclusion proof for that spending tx in that block (sound)
+     * 4. Legacy ECC witness (retained for benchmarking only, see startExit)
      */
     function challengeExitWithSpendProof(
         bytes32 exitId,
         bytes32 spendingTxHash,
         uint256 spendBlockNumber,
-        ECCAccumulator.Point memory spendWitness
+        ECCAccumulator.Point memory spendWitness,
+        bytes32[] calldata spendMerkleProof
     ) external {
         Exit storage exit = exits[exitId];
 
@@ -437,10 +460,18 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
         require(spendBlockNumber > exit.blockNumber, "Spend must be after creation");
         require(spendBlockNumber <= currentPlasmaBlock, "Invalid spend block");
 
-        // Verify the spending transaction was included in the specified block
-        ECCAccumulator.Point memory blockAccumulator = plasmaBlocks[spendBlockNumber].accumulatorValue;
+        PlasmaBlock storage spendBlock = plasmaBlocks[spendBlockNumber];
+
+        // Sound membership gate: Merkle inclusion proof against the block's root.
         require(
-            ECCAccumulator.verifyWithAccumulator(spendingTxHash, spendWitness, blockAccumulator),
+            MerkleProof.verify(spendMerkleProof, spendBlock.merkleRoot, spendingTxHash),
+            "Invalid spend Merkle proof"
+        );
+
+        // Legacy ECC witness check retained for benchmarking purposes only —
+        // does NOT provide membership soundness on its own.
+        require(
+            ECCAccumulator.verifyWithAccumulator(spendingTxHash, spendWitness, spendBlock.accumulatorValue),
             "Invalid spend proof"
         );
 
