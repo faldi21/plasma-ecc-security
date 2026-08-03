@@ -1020,7 +1020,7 @@ app.get('/api/nguyen/config', async (_req: Request, res: Response) => {
       mode: 'NGUYEN',
       ROOT_CHAIN_UTXO_NGUYEN_ADDRESS: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS,
       PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS: envConfig.PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS,
-      PLASMA_TOKEN_ADDRESS: envConfig.PLASMA_TOKEN_ADDRESS,
+      PLASMA_TOKEN_ADDRESS: envConfig.PLASMA_TOKEN_ADDRESS_NGUYEN,
     });
   } catch (error: any) {
     res.status(503).json({ success: false, error: `Jalur B not configured: ${error.message}` });

@@ -35,6 +35,7 @@ export const envConfig: EnvConfig = {
   // Jalur B (Nguyen pairing accumulator)
   ROOT_CHAIN_UTXO_NGUYEN_ADDRESS: getEnvVar('ROOT_CHAIN_UTXO_NGUYEN_ADDRESS', false) as Address,
   PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS: getEnvVar('PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS', false) as Address,
+  PLASMA_TOKEN_ADDRESS_NGUYEN: getEnvVar('PLASMA_TOKEN_ADDRESS_NGUYEN', false) as Address,
   NGUYEN_SECRET_S: getEnvVar('NGUYEN_SECRET_S', false) as Hex,
 };
 

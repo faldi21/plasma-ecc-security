@@ -186,6 +186,9 @@ export interface EnvConfig {
   // Jalur B (Nguyen pairing accumulator)
   ROOT_CHAIN_UTXO_NGUYEN_ADDRESS?: Address;
   PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS?: Address;
+  /** Separate from PLASMA_TOKEN_ADDRESS — Jalur B's L1 may be a different
+   * network (real Sepolia) than Jalur A's, so it needs its own token. */
+  PLASMA_TOKEN_ADDRESS_NGUYEN?: Address;
   /** Secret trapdoor `s` — see NguyenAccumulatorService.ts. Sensitive. */
   NGUYEN_SECRET_S?: Hex;
 }
