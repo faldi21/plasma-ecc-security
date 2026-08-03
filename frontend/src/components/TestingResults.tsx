@@ -758,11 +758,6 @@ function PaperComparisonTables({ history }: { history: TpsHistoryEntry[] }) {
   })
 
   // ===== TABLE 3: Gas Cost (measured, mean ± std) =====
-  const fmtGas = (s: string) => {
-    const n = Number(s)
-    if (!isFinite(n) || n === 0) return '—'
-    return n.toLocaleString()
-  }
   const fmtAggGas = (agg: AggregatedGas | undefined) => {
     if (!agg || !agg.mean || agg.mean === '0') return null
     const mean = Number(agg.mean)

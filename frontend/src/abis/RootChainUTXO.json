@@ -126,6 +126,11 @@
             "internalType": "uint256"
           }
         ]
+      },
+      {
+        "name": "spendMerkleProof",
+        "type": "bytes32[]",
+        "internalType": "bytes32[]"
       }
     ],
     "outputs": [],
@@ -551,6 +556,11 @@
         ]
       },
       {
+        "name": "merkleRoot",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
         "name": "timestamp",
         "type": "uint256",
         "internalType": "uint256"
@@ -658,6 +668,11 @@
             "internalType": "uint256"
           }
         ]
+      },
+      {
+        "name": "merkleProof",
+        "type": "bytes32[]",
+        "internalType": "bytes32[]"
       }
     ],
     "outputs": [],
@@ -683,6 +698,11 @@
             "internalType": "uint256"
           }
         ]
+      },
+      {
+        "name": "merkleRoot",
+        "type": "bytes32",
+        "internalType": "bytes32"
       },
       {
         "name": "transactionCount",
@@ -855,6 +875,12 @@
             "internalType": "uint256"
           }
         ]
+      },
+      {
+        "name": "merkleRoot",
+        "type": "bytes32",
+        "indexed": false,
+        "internalType": "bytes32"
       }
     ],
     "anonymous": false

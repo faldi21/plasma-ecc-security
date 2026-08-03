@@ -367,11 +367,13 @@ app.get('/api/witness/:utxoId', async (req: Request, res: Response) => {
     }
 
     const witness = await plasmaService.generateWitnessForBlock(formattedUtxoId, finalBlock);
+    const merkleProof = plasmaService.generateMerkleProofForBlock(formattedUtxoId, finalBlock);
 
     return res.json({
       success: true,
       utxoId: formattedUtxoId,
       witness,
+      merkleProof,
       blockNumber: finalBlock.toString(),
     });
   } catch (error: any) {
@@ -380,6 +382,12 @@ app.get('/api/witness/:utxoId', async (req: Request, res: Response) => {
       return res.status(404).json({
         success: false,
         error: 'UTXO not found in accumulator',
+      });
+    }
+    if (message.includes('not tracked locally')) {
+      return res.status(404).json({
+        success: false,
+        error: 'Merkle proof unavailable for this block (not tracked locally)',
       });
     }
     console.error('Generate witness error:', error);

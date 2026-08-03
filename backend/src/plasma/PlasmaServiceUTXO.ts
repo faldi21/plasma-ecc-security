@@ -15,6 +15,7 @@ import {
 import { privateKeyToAccount } from 'viem/accounts';
 import { sepolia } from 'viem/chains';
 import { AccumulatorService } from '../accumulator/AccumulatorService.js';
+import { MerkleTreeService } from '../accumulator/MerkleTreeService.js';
 import { envConfig } from '../config/env.js';
 import { rootChainUtxoAbi, plasmaChainUtxoAbi } from '../config/abis.js';
 import type {
@@ -101,9 +102,15 @@ export class PlasmaServiceUTXO {
   };
 
   // Submitted block tracking (for witness block lookup)
+  // `cumulativeElementCount` is the length of the accumulator's element list
+  // (this.accumulator.getElements()) at the moment this block was submitted —
+  // it lets us reconstruct the exact Merkle leaf set used for that block's
+  // merkleRoot later (elements are only ever appended, never reordered/removed,
+  // so `elements.slice(0, cumulativeElementCount)` reproduces it deterministically).
   private submittedBlocks: Array<{
     blockNumber: number;
     transactions: Array<{ utxoId: Hex; outputUtxoIds?: Hex[] }>;
+    cumulativeElementCount: number;
   }> = [];
 
   constructor() {
@@ -394,6 +401,11 @@ export class PlasmaServiceUTXO {
       console.log(`[Auto Block] Submitting block with ${txCount} transactions...`);
 
       const accumulatorValue = this.accumulator.getValue();
+      // Cumulative leaf set — mirrors the ECC accumulator's own cumulative
+      // semantics, so a UTXO committed at this block stays provable via this
+      // block's merkleRoot regardless of later blocks (see Jalur A docs).
+      const elements = this.accumulator.getElements();
+      const merkleRoot = new MerkleTreeService(elements).getRoot();
 
       const hash = await this.l1WalletClient.writeContract({
         address: envConfig.ROOT_CHAIN_UTXO_ADDRESS!,
@@ -401,6 +413,7 @@ export class PlasmaServiceUTXO {
         functionName: 'submitBlock',
         args: [
           { x: BigInt(accumulatorValue.x), y: BigInt(accumulatorValue.y) },
+          merkleRoot,
           BigInt(txCount),
         ],
       } as any);
@@ -424,10 +437,11 @@ export class PlasmaServiceUTXO {
       this.stats.lastBlockTxCount = txCount;
       this.stats.avgTxPerBlock = this.stats.totalTransactions / this.stats.totalBlocks;
 
-      // Track submitted block for witness lookups
+      // Track submitted block for witness/Merkle-proof lookups
       this.submittedBlocks.push({
         blockNumber: Number(blockNumber),
         transactions: txsToSubmit.map((tx) => ({ utxoId: tx.utxoId })),
+        cumulativeElementCount: elements.length,
       });
 
       console.log(`[Auto Block] Block ${blockNumber} submitted successfully!`);
@@ -932,9 +946,12 @@ export class PlasmaServiceUTXO {
       this.isCreatingBlock = true;
 
       const accumulatorValue = this.accumulator.getValue();
+      const elements = this.accumulator.getElements();
+      const merkleRoot = new MerkleTreeService(elements).getRoot();
       console.log('Submitting block to L1...');
       console.log(`  Transaction count: ${transactionCount}`);
       console.log(`  Accumulator X: ${accumulatorValue.x.slice(0, 20)}...`);
+      console.log(`  Merkle root: ${merkleRoot.slice(0, 20)}...`);
 
       const hash = await this.l1WalletClient.writeContract({
         address: envConfig.ROOT_CHAIN_UTXO_ADDRESS!,
@@ -942,6 +959,7 @@ export class PlasmaServiceUTXO {
         functionName: 'submitBlock',
         args: [
           { x: BigInt(accumulatorValue.x), y: BigInt(accumulatorValue.y) },
+          merkleRoot,
           BigInt(transactionCount),
         ],
       } as any);
@@ -955,13 +973,13 @@ export class PlasmaServiceUTXO {
         functionName: 'currentPlasmaBlock',
       } as any)) as bigint;
 
-      // Track submitted block for witness lookups
-      const elements = this.accumulator.getElements();
+      // Track submitted block for witness/Merkle-proof lookups
       const count = Math.min(transactionCount, elements.length);
       const recent = count > 0 ? elements.slice(-count) : [];
       this.submittedBlocks.push({
         blockNumber: Number(blockNumber),
         transactions: recent.map((utxoId) => ({ utxoId })),
+        cumulativeElementCount: elements.length,
       });
 
       console.log(`Block ${blockNumber} submitted: ${hash}`);
@@ -1029,12 +1047,13 @@ export class PlasmaServiceUTXO {
       throw new Error('Element not found in accumulator');
     }
 
+    // PlasmaBlock tuple: (blockNumber, accumulatorValue, merkleRoot, timestamp, operator, transactionCount)
     const block = (await this.l1PublicClient.readContract({
       address: envConfig.ROOT_CHAIN_UTXO_ADDRESS!,
       abi: rootChainUtxoAbi,
       functionName: 'plasmaBlocks',
       args: [blockNumber],
-    } as any)) as [bigint, { x: bigint; y: bigint }, bigint, Address, bigint];
+    } as any)) as [bigint, { x: bigint; y: bigint }, Hex, bigint, Address, bigint];
 
     const accumulatorValue = {
       x: (`0x${block[1].x.toString(16).padStart(64, '0')}`) as Hex,
@@ -1042,6 +1061,23 @@ export class PlasmaServiceUTXO {
     };
 
     return this.accumulator.computeWitnessForAccumulator(utxoId, accumulatorValue);
+  }
+
+  /**
+   * Generate the Merkle inclusion proof for `utxoId` against the merkleRoot
+   * committed at `blockNumber` (sound gate — see docs/paper2-security-qa.md).
+   * Rebuilds the tree from the same cumulative leaf snapshot used when that
+   * block's root was originally submitted.
+   */
+  public generateMerkleProofForBlock(utxoId: Hex, blockNumber: bigint): Hex[] {
+    const blockEntry = this.submittedBlocks.find((b) => b.blockNumber === Number(blockNumber));
+    if (!blockEntry) {
+      throw new Error(`Block ${blockNumber} not tracked locally — cannot rebuild Merkle proof`);
+    }
+
+    const leaves = this.accumulator.getElements().slice(0, blockEntry.cumulativeElementCount);
+    const tree = new MerkleTreeService(leaves);
+    return tree.getProof(utxoId);
   }
 
   /**
@@ -1113,6 +1149,7 @@ export class PlasmaServiceUTXO {
           utxoId: tx.utxoId,
           outputUtxoIds: tx.outputUtxoIds,
         })),
+        cumulativeElementCount: block.cumulativeElementCount,
       })),
     };
   }
@@ -1154,6 +1191,10 @@ export class PlasmaServiceUTXO {
             utxoId: tx.utxoId as Hex,
             outputUtxoIds: tx.outputUtxoIds?.map((id) => id as Hex),
           })),
+          // Falls back to 0 for state persisted before Jalur A — Merkle proof
+          // generation for those historical blocks won't be possible, but
+          // witness generation (ECC) and everything else still restores fine.
+          cumulativeElementCount: block.cumulativeElementCount ?? 0,
         }));
       }
 
@@ -1204,6 +1245,7 @@ export interface SerializedPlasmaState {
       utxoId: string;
       outputUtxoIds?: string[];
     }>;
+    cumulativeElementCount?: number;
   }>;
   processedUtxoIds: string[];
   stats: {

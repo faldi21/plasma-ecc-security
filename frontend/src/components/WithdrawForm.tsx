@@ -384,11 +384,15 @@ export function WithdrawForm() {
       if (!witnessData.success || !witnessData.witness) {
         throw new Error(witnessData.error || 'Failed to get witness from backend')
       }
+      if (!witnessData.merkleProof) {
+        throw new Error('Failed to get Merkle inclusion proof from backend')
+      }
 
       const witness = {
         x: BigInt(witnessData.witness.x),
         y: BigInt(witnessData.witness.y),
       }
+      const merkleProof = witnessData.merkleProof as Hex[]
       const witnessBlockNumber = BigInt(witnessData.blockNumber || l1BlockNumber)
 
       // 8. Switch to L1 and start exit
@@ -400,7 +404,7 @@ export function WithdrawForm() {
         address: contractConfig.ROOT_CHAIN_UTXO_ADDRESS as Address,
         abi: RootChainUTXOABI,
         functionName: 'startExit',
-        args: [exitUtxoId, witnessBlockNumber, witness],
+        args: [exitUtxoId, witnessBlockNumber, witness, merkleProof],
         chain: sepolia,
         gas: 5_000_000n,
       })
