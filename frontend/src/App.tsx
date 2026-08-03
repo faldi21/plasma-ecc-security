@@ -8,9 +8,10 @@ import { TransferForm } from './components/TransferForm'
 import { DepositForm } from './components/DepositForm'
 import { WithdrawForm } from './components/WithdrawForm'
 import { TestingResults } from './components/TestingResults'
+import { JalurB } from './components/JalurB'
 import { type Address } from 'viem'
 import { cn } from './utils'
-import { LayoutDashboard, Send, ArrowDownCircle, ArrowUpCircle, BarChart3 } from 'lucide-react'
+import { LayoutDashboard, Send, ArrowDownCircle, ArrowUpCircle, BarChart3, Shapes } from 'lucide-react'
 import { ConnectButton } from '@rainbow-me/rainbowkit'
 
 const queryClient = new QueryClient()
@@ -26,7 +27,7 @@ const TEST_ADDRESSES: Address[] = [
 ]
 
 function Dashboard() {
-  const [activeTab, setActiveTab] = useState<'balances' | 'transfer' | 'deposit' | 'withdraw' | 'testing'>('balances')
+  const [activeTab, setActiveTab] = useState<'balances' | 'transfer' | 'deposit' | 'withdraw' | 'testing' | 'jalurB'>('balances')
 
   return (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center py-12">
@@ -107,6 +108,18 @@ function Dashboard() {
             <BarChart3 className="w-4 h-4" />
             Testing Results
           </button>
+          <button
+            onClick={() => setActiveTab('jalurB')}
+            className={cn(
+              "px-6 py-2.5 rounded-lg text-sm font-medium transition-all flex items-center gap-2",
+              activeTab === 'jalurB'
+                ? "bg-fuchsia-600 text-white shadow-lg"
+                : "text-gray-400 hover:text-white hover:bg-white/5"
+            )}
+          >
+            <Shapes className="w-4 h-4" />
+            Jalur B
+          </button>
         </div>
       </div>
 
@@ -118,6 +131,8 @@ function Dashboard() {
         <DepositForm />
       ) : activeTab === 'withdraw' ? (
         <WithdrawForm />
+      ) : activeTab === 'jalurB' ? (
+        <JalurB />
       ) : (
         <TestingResults />
       )}

@@ -41,3 +41,28 @@ export async function getContractConfig(): Promise<ContractConfig> {
 export function getBackendApiUrl(): string {
   return BACKEND_API_URL
 }
+
+// Jalur B (Nguyen pairing accumulator) config
+export interface NguyenContractConfig {
+  mode: 'NGUYEN'
+  ROOT_CHAIN_UTXO_NGUYEN_ADDRESS: string
+  PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS: string
+  PLASMA_TOKEN_ADDRESS: string
+}
+
+let cachedNguyenConfig: NguyenContractConfig | null = null
+
+export async function getNguyenContractConfig(): Promise<NguyenContractConfig> {
+  if (cachedNguyenConfig) {
+    return cachedNguyenConfig
+  }
+
+  const response = await fetch(`${BACKEND_API_URL}/api/nguyen/config`)
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new Error(body?.error || 'Jalur B not configured on backend')
+  }
+  const data = await response.json()
+  cachedNguyenConfig = data as NguyenContractConfig
+  return cachedNguyenConfig
+}
