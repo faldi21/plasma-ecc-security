@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { useAccount, useChainId, useSwitchChain, useWalletClient, useWriteContract, useWaitForTransactionReceipt } from 'wagmi'
+import { useAccount, useChainId, useSwitchChain, useWalletClient, useWriteContract, useWaitForTransactionReceipt, usePublicClient } from 'wagmi'
 import { createPublicClient, http, parseEther, formatEther, type Address, type Hex, keccak256, encodePacked, parseEventLogs } from 'viem'
 import { sepolia } from 'wagmi/chains'
 import { cn } from '../utils'
@@ -32,6 +32,16 @@ interface L1Utxo {
   exited: boolean
 }
 
+interface PendingExit {
+  exitId: Hex
+  utxoId: Hex
+  amount: bigint
+  exitTime: number // unix seconds
+}
+
+// Matches RootChainUTXONguyen.EXIT_PERIOD (7 minutes, testing config).
+const EXIT_PERIOD_SECONDS = 7 * 60
+
 function SectionCard({ title, icon, accent, children }: { title: string; icon: React.ReactNode; accent: string; children: React.ReactNode }) {
   return (
     <div className="space-y-4 bg-black/40 backdrop-blur-xl p-6 rounded-2xl border border-white/10 shadow-2xl">
@@ -49,6 +59,7 @@ export function JalurB() {
   const chainId = useChainId()
   const { switchChain } = useSwitchChain()
   const { data: walletClient } = useWalletClient()
+  const l1Client = usePublicClient({ chainId: sepolia.id })
 
   const [config, setConfig] = useState<NguyenContractConfig | null>(null)
   const [configError, setConfigError] = useState<string | null>(null)
@@ -66,6 +77,9 @@ export function JalurB() {
   const [selectedExitUtxo, setSelectedExitUtxo] = useState<Hex | null>(null)
   const [exitStatus, setExitStatus] = useState<'idle' | 'fetching-witness' | 'submitting' | 'success' | 'error'>('idle')
   const [exitError, setExitError] = useState<string | null>(null)
+  const [pendingExits, setPendingExits] = useState<PendingExit[]>([])
+  const [finalizeStatus, setFinalizeStatus] = useState<Record<string, 'idle' | 'submitting' | 'success' | 'error'>>({})
+  const [now, setNow] = useState(() => Date.now())
 
   const backendUrl = getBackendApiUrl()
 
@@ -230,13 +244,15 @@ export function JalurB() {
 
   // ===== Withdraw (exit an original, un-transferred deposit UTXO) =====
   const handleExit = async () => {
-    if (!config || !connectedAddress || !walletClient || !selectedExitUtxo) return
+    if (!config || !connectedAddress || !walletClient || !selectedExitUtxo || !l1Client) return
     setExitStatus('fetching-witness')
     setExitError(null)
     try {
       const res = await fetch(`${backendUrl}/api/nguyen/witness/${selectedExitUtxo}`)
       const data = await res.json()
       if (!data.success) throw new Error(data.error || 'Failed to get witness')
+
+      const exitAmount = myUtxos.find((u) => u.utxoId === selectedExitUtxo)?.amount ?? 0n
 
       setExitStatus('submitting')
       const hash = await walletClient.writeContract({
@@ -248,15 +264,46 @@ export function JalurB() {
         account: connectedAddress,
       } as any)
 
-      const receipt = await l2PublicClient.waitForTransactionReceipt({ hash })
+      const receipt = await l1Client.waitForTransactionReceipt({ hash })
       const logs = parseEventLogs({ abi: RootChainUTXONguyenABI, logs: receipt.logs, eventName: 'ExitStarted' })
       if (logs.length === 0) throw new Error('startExit did not emit ExitStarted')
 
+      const exitId = (logs[0] as any).args.exitId as Hex
+      const block = await l1Client.getBlock({ blockHash: receipt.blockHash })
+      const exitTime = Number(block.timestamp) + EXIT_PERIOD_SECONDS
+
+      setPendingExits((prev) => [...prev, { exitId, utxoId: selectedExitUtxo, amount: exitAmount, exitTime }])
       setExitStatus('success')
       refreshMyUtxos()
     } catch (err: any) {
       setExitError(err.message || 'Exit failed')
       setExitStatus('error')
+    }
+  }
+
+  // Tick every second so the finalize countdown updates.
+  useEffect(() => {
+    const interval = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(interval)
+  }, [])
+
+  const handleFinalize = async (exitId: Hex) => {
+    if (!config || !connectedAddress || !walletClient) return
+    setFinalizeStatus((prev) => ({ ...prev, [exitId]: 'submitting' }))
+    try {
+      const hash = await walletClient.writeContract({
+        address: config.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS as Address,
+        abi: RootChainUTXONguyenABI,
+        functionName: 'finalizeExit',
+        args: [exitId],
+        chain: sepolia,
+        account: connectedAddress,
+      } as any)
+      await l1Client?.waitForTransactionReceipt({ hash })
+      setFinalizeStatus((prev) => ({ ...prev, [exitId]: 'success' }))
+      setPendingExits((prev) => prev.filter((e) => e.exitId !== exitId))
+    } catch {
+      setFinalizeStatus((prev) => ({ ...prev, [exitId]: 'error' }))
     }
   }
 
@@ -397,6 +444,32 @@ export function JalurB() {
             </button>
             {exitStatus === 'success' && <p className="text-xs text-green-400 flex items-center gap-1"><CheckCircle className="w-3 h-3" /> Exit started (7 min challenge period).</p>}
             {exitStatus === 'error' && <p className="text-xs text-red-400 flex items-center gap-1"><AlertCircle className="w-3 h-3" /> {exitError}</p>}
+          </div>
+        )}
+
+        {pendingExits.length > 0 && (
+          <div className="space-y-2 pt-2 border-t border-white/10">
+            <p className="text-xs font-medium text-gray-500 uppercase tracking-wider">Pending Exits</p>
+            {pendingExits.map((exit) => {
+              const secondsLeft = Math.max(0, exit.exitTime - Math.floor(now / 1000))
+              const ready = secondsLeft === 0
+              const status = finalizeStatus[exit.exitId] ?? 'idle'
+              return (
+                <div key={exit.exitId} className="p-3 rounded-lg bg-white/5 border border-white/10 flex items-center justify-between gap-3">
+                  <div className="text-xs font-mono text-gray-300">
+                    {exit.utxoId.slice(0, 10)}... — {formatEther(exit.amount)} PLASMA
+                  </div>
+                  <button
+                    onClick={() => handleFinalize(exit.exitId)}
+                    disabled={!ready || status === 'submitting' || status === 'success'}
+                    className="px-3 py-1.5 rounded-lg bg-orange-600 text-white text-xs font-medium disabled:opacity-50 flex items-center gap-1.5 shrink-0"
+                  >
+                    {status === 'submitting' && <Loader2 className="w-3 h-3 animate-spin" />}
+                    {ready ? 'Finalize' : `${secondsLeft}s`}
+                  </button>
+                </div>
+              )
+            })}
           </div>
         )}
       </SectionCard>
