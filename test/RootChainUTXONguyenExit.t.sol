@@ -142,4 +142,39 @@ contract RootChainUTXONguyenExitTest is Test {
         assertTrue(exit.challenged, "exit should be challenged");
         assertTrue(exit.processed, "exit should be processed");
     }
+
+    /// @dev A transfer output has no L1 record until the operator registers
+    /// it — without this, the recipient could never startExit funds they
+    /// received via an L2 transfer (deposit() is the only other way an L1
+    /// UTXO record gets created).
+    function testRegisterTransferUtxo_AllowsSubsequentExit() public {
+        bytes32 transferOutputId = keccak256("l2-transfer-output");
+
+        vm.prank(operator);
+        rootChain.registerTransferUtxo(transferOutputId, user1, address(token), 42 * 10 ** 18);
+
+        RootChainUTXONguyen.UTXO memory utxo = rootChain.getUtxo(transferOutputId);
+        assertEq(utxo.owner, user1);
+        assertEq(utxo.amount, 42 * 10 ** 18);
+        assertFalse(utxo.spent);
+
+        NguyenAccumulator.G1Point memory accVal = _accumulatorFor(transferOutputId);
+        vm.prank(operator);
+        rootChain.submitBlock(accVal, 1);
+        uint256 blockNumber = rootChain.currentPlasmaBlock();
+
+        vm.prank(user1);
+        rootChain.startExit(transferOutputId, blockNumber, W1_FIXED);
+
+        (bool canExit, ) = rootChain.canExit(transferOutputId);
+        assertFalse(canExit, "registered transfer UTXO should now have a pending exit");
+    }
+
+    function testRegisterTransferUtxo_RevertsIfAlreadyRegistered() public {
+        bytes32 utxoId = _deposit(user1, 100 * 10 ** 18);
+
+        vm.prank(operator);
+        vm.expectRevert("UTXO already registered");
+        rootChain.registerTransferUtxo(utxoId, user1, address(token), 1 * 10 ** 18);
+    }
 }

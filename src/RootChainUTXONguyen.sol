@@ -110,6 +110,13 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
         bytes32 indexed spendingTxHash
     );
 
+    event TransferUtxoRegistered(
+        bytes32 indexed utxoId,
+        address indexed user,
+        address indexed token,
+        uint256 amount
+    );
+
     event ExitStarted(
         bytes32 indexed exitId,
         address indexed user,
@@ -245,6 +252,38 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
         utxo.spent = true;
 
         emit UtxoSpentSynced(utxoId, spendingTxHash);
+    }
+
+    /**
+     * @dev Register an L1 record for a UTXO created by an L2 transfer output.
+     * deposit()/depositETH() are the only other way a UTXO record gets
+     * created here — an L2 transfer's output otherwise has no L1 presence
+     * at all, so its owner would have no way to ever startExit it. Called
+     * by the operator right after a transfer's L2 tx confirms.
+     */
+    function registerTransferUtxo(
+        bytes32 utxoId,
+        address user,
+        address token,
+        uint256 amount
+    ) external onlyOperator {
+        require(utxos[utxoId].utxoId == bytes32(0), "UTXO already registered");
+        require(user != address(0), "Invalid user");
+        require(amount > 0, "Invalid amount");
+
+        utxos[utxoId] = UTXO({
+            utxoId: utxoId,
+            owner: user,
+            token: token,
+            amount: amount,
+            createdInBlock: 0,
+            spent: false,
+            exited: false
+        });
+
+        userUtxos[user].push(utxoId);
+
+        emit TransferUtxoRegistered(utxoId, user, token, amount);
     }
 
     // ============ EXIT FUNCTIONS ============

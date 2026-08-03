@@ -257,7 +257,13 @@ export class PlasmaServiceUTXONguyen {
       logs: receipt.logs,
       eventName: 'UtxoCreated',
     });
-    const outputUtxoIds: Hex[] = createdLogs.map((log: any) => log.args.utxoId as Hex);
+    const outputs = createdLogs.map((log: any) => ({
+      utxoId: log.args.utxoId as Hex,
+      owner: log.args.owner as Address,
+      token: log.args.token as Address,
+      amount: log.args.amount as bigint,
+    }));
+    const outputUtxoIds: Hex[] = outputs.map((o) => o.utxoId);
 
     for (const utxoId of outputUtxoIds) {
       this.accumulator.add(utxoId);
@@ -275,6 +281,16 @@ export class PlasmaServiceUTXONguyen {
         await this.syncUtxoSpent(utxoId, hash);
       } catch (error: any) {
         console.warn(`[Jalur B] syncUtxoSpent skipped for ${utxoId}: ${error.message}`);
+      }
+    }
+
+    // Register each output on L1 too — otherwise the recipient would have
+    // no L1 record at all and could never startExit funds they received.
+    for (const output of outputs) {
+      try {
+        await this.registerTransferUtxo(output.utxoId, output.owner, output.token, output.amount);
+      } catch (error: any) {
+        console.warn(`[Jalur B] registerTransferUtxo failed for ${output.utxoId}: ${error.message}`);
       }
     }
 
@@ -349,6 +365,18 @@ export class PlasmaServiceUTXONguyen {
       abi: rootChainUtxoNguyenAbi,
       functionName: 'syncUtxoSpent',
       args: [utxoId, spendingTxHash],
+    } as any);
+    await this.l1PublicClient.waitForTransactionReceipt({ hash });
+    return hash;
+  }
+
+  /** Register an L1 record for an L2 transfer output (see transferUtxo). */
+  public async registerTransferUtxo(utxoId: Hex, user: Address, token: Address, amount: bigint): Promise<Hash> {
+    const hash = await this.l1WalletClient.writeContract({
+      address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
+      abi: rootChainUtxoNguyenAbi,
+      functionName: 'registerTransferUtxo',
+      args: [utxoId, user, token, amount],
     } as any);
     await this.l1PublicClient.waitForTransactionReceipt({ hash });
     return hash;
