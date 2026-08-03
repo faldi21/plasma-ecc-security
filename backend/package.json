@@ -19,7 +19,8 @@
     "clean": "rm -rf dist",
     "migrate": "tsx src/scripts/migrate-to-redis.ts",
     "test:withdrawal": "tsx src/scripts/test-withdrawal.ts",
-    "test:withdrawal:api": "tsx src/scripts/test-withdrawal-api.ts"
+    "test:withdrawal:api": "tsx src/scripts/test-withdrawal-api.ts",
+    "generate:nguyen-setup": "tsx src/scripts/generate-nguyen-setup.ts"
   },
   "keywords": [
     "plasma",

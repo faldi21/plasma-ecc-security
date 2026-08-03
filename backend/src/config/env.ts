@@ -32,6 +32,10 @@ export const envConfig: EnvConfig = {
   ROOT_CHAIN_UTXO_ADDRESS: getEnvVar('ROOT_CHAIN_UTXO_ADDRESS', false) as Address,
   PLASMA_CHAIN_UTXO_ADDRESS: getEnvVar('PLASMA_CHAIN_UTXO_ADDRESS', false) as Address,
   PLASMA_CHAIN_UTXO_MERKLE_ADDRESS: getEnvVar('PLASMA_CHAIN_UTXO_MERKLE_ADDRESS', false) as Address,
+  // Jalur B (Nguyen pairing accumulator)
+  ROOT_CHAIN_UTXO_NGUYEN_ADDRESS: getEnvVar('ROOT_CHAIN_UTXO_NGUYEN_ADDRESS', false) as Address,
+  PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS: getEnvVar('PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS', false) as Address,
+  NGUYEN_SECRET_S: getEnvVar('NGUYEN_SECRET_S', false) as Hex,
 };
 
 export default envConfig;

@@ -4,6 +4,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { envConfig } from './config/env.js';
 import { getPlasmaServiceUTXO, type SerializedPlasmaState } from './plasma/PlasmaServiceUTXO.js';
+import { getPlasmaServiceUTXONguyen, type SerializedPlasmaStateNguyen } from './plasma/PlasmaServiceUTXONguyen.js';
 import { tpsRunner, type TpsTestConfig } from './plasma/TpsTestRunner.js';
 import { runFullCalibration } from './plasma/CryptoCalibration.js';
 import { runProofSizeValidation } from './plasma/ProofSizeValidator.js';
@@ -31,6 +32,54 @@ if (!existsSync(STATE_DIR)) {
 
 // Initialize plasma service
 const plasmaService = getPlasmaServiceUTXO();
+
+// Jalur B (Nguyen) service — lazy: contracts may not be deployed/configured
+// yet, so a missing config must not crash the whole server at startup.
+const STATE_FILE_NGUYEN = resolve(STATE_DIR, 'plasma-state-nguyen.json');
+let plasmaServiceNguyen: Awaited<ReturnType<typeof getPlasmaServiceUTXONguyen>> | null = null;
+let plasmaServiceNguyenInitError: string | null = null;
+
+async function getNguyenService(): Promise<Awaited<ReturnType<typeof getPlasmaServiceUTXONguyen>>> {
+  if (plasmaServiceNguyen) return plasmaServiceNguyen;
+  if (plasmaServiceNguyenInitError) throw new Error(plasmaServiceNguyenInitError);
+  try {
+    plasmaServiceNguyen = await getPlasmaServiceUTXONguyen();
+    loadStateNguyen();
+    return plasmaServiceNguyen;
+  } catch (error: any) {
+    plasmaServiceNguyenInitError = error.message;
+    throw error;
+  }
+}
+
+function loadStateNguyen(): boolean {
+  try {
+    if (!plasmaServiceNguyen || !existsSync(STATE_FILE_NGUYEN)) return false;
+    const data = readFileSync(STATE_FILE_NGUYEN, 'utf-8');
+    const state = JSON.parse(data) as { version: number; savedAt: string; plasma: SerializedPlasmaStateNguyen };
+    console.log(`[Persistence][Jalur B] Loading state from ${STATE_FILE_NGUYEN}`);
+    return plasmaServiceNguyen.restore(state.plasma);
+  } catch (error) {
+    console.error('[Persistence][Jalur B] Error loading state:', error);
+    return false;
+  }
+}
+
+function saveStateNguyen(): boolean {
+  try {
+    if (!plasmaServiceNguyen || !plasmaServiceNguyen.hasData()) return true;
+    const state = {
+      version: 1,
+      savedAt: new Date().toISOString(),
+      plasma: plasmaServiceNguyen.serialize(),
+    };
+    writeFileSync(STATE_FILE_NGUYEN, JSON.stringify(state, null, 2), 'utf-8');
+    return true;
+  } catch (error) {
+    console.error('[Persistence][Jalur B] Error saving state:', error);
+    return false;
+  }
+}
 
 // Load saved state if exists
 function loadState(): boolean {
@@ -100,6 +149,9 @@ function startAutoSave() {
 
     if (plasmaService.hasData()) {
       saveState();
+    }
+    if (plasmaServiceNguyen?.hasData()) {
+      saveStateNguyen();
     }
   }, AUTO_SAVE_INTERVAL);
 
@@ -958,6 +1010,127 @@ app.get('/api/test/proof-size-validation', (req: Request, res: Response) => {
   }
 });
 
+// ============ JALUR B (NGUYEN PAIRING ACCUMULATOR) ============
+
+app.get('/api/nguyen/config', async (_req: Request, res: Response) => {
+  try {
+    await getNguyenService(); // just confirms it's initialized/configured
+    res.json({
+      success: true,
+      mode: 'NGUYEN',
+      ROOT_CHAIN_UTXO_NGUYEN_ADDRESS: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS,
+      PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS: envConfig.PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS,
+      PLASMA_TOKEN_ADDRESS: envConfig.PLASMA_TOKEN_ADDRESS,
+    });
+  } catch (error: any) {
+    res.status(503).json({ success: false, error: `Jalur B not configured: ${error.message}` });
+  }
+});
+
+app.get('/api/nguyen/utxo/:utxoId', async (req: Request, res: Response) => {
+  try {
+    const { utxoId } = req.params as { utxoId: Hex };
+    const utxo = await (await getNguyenService()).getUtxo(utxoId);
+    if (!utxo) {
+      return res.status(404).json({ success: false, error: 'UTXO not found' });
+    }
+    res.json({ success: true, utxo });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.get('/api/nguyen/utxos/:address', async (req: Request, res: Response) => {
+  try {
+    const { address } = req.params as { address: Address };
+    const utxos = await (await getNguyenService()).getUserUtxos(address);
+    res.json({ success: true, utxos, count: utxos.length });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.get('/api/nguyen/balance/:address/:token', async (req: Request, res: Response) => {
+  try {
+    const { address, token } = req.params as { address: Address; token: Address };
+    const balance = await (await getNguyenService()).getUserBalance(address, token);
+    res.json({ success: true, balance });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.post('/api/nguyen/transfer', async (req: Request, res: Response) => {
+  try {
+    const { from, to, token, amount, signature } = req.body as {
+      from: Address;
+      to: Address;
+      token: Address;
+      amount: string;
+      signature: Hex;
+    };
+
+    if (!from || !to || !token || !amount || !signature) {
+      return res.status(400).json({
+        success: false,
+        error: 'Missing required fields: from, to, token, amount, signature',
+      });
+    }
+
+    const result = await (await getNguyenService()).transferUtxo(from, to, token, BigInt(amount), signature);
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    console.error('[Jalur B] Transfer error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.post('/api/nguyen/submit-block', async (_req: Request, res: Response) => {
+  try {
+    const result = await (await getNguyenService()).submitBlock();
+    res.json({ success: true, data: result });
+  } catch (error: any) {
+    console.error('[Jalur B] Submit block error:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.get('/api/nguyen/current-block', async (_req: Request, res: Response) => {
+  try {
+    const blockNumber = await (await getNguyenService()).getCurrentBlock();
+    res.json({ success: true, blockNumber: blockNumber.toString() });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.get('/api/nguyen/witness/:utxoId', async (req: Request, res: Response) => {
+  try {
+    const { utxoId } = req.params as { utxoId: Hex };
+    const service = await getNguyenService();
+
+    const blockNumber = service.getUtxoBlockNumber(utxoId);
+    if (blockNumber === null) {
+      return res.status(404).json({ success: false, error: 'UTXO not committed in any tracked block yet' });
+    }
+
+    const witness = service.generateWitnessForBlock(utxoId, BigInt(blockNumber));
+    res.json({ success: true, utxoId, witness, blockNumber: blockNumber.toString() });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+app.get('/api/nguyen/can-exit/:utxoId', async (req: Request, res: Response) => {
+  try {
+    const { utxoId } = req.params as { utxoId: Hex };
+    const result = await (await getNguyenService()).canExit(utxoId);
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // Error handling middleware
 app.use((err: Error, req: Request, res: Response, next: Function) => {
   console.error('Unhandled error:', err);
@@ -997,6 +1170,7 @@ function gracefulShutdown(signal: string) {
   // Save state before shutdown
   console.log('[Persistence] Saving state before shutdown...');
   saveState();
+  if (plasmaServiceNguyen) saveStateNguyen();
 
   server.close(() => {
     console.log('HTTP server closed');
@@ -1017,5 +1191,6 @@ process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 process.on('uncaughtException', (error) => {
   console.error('[FATAL] Uncaught exception:', error);
   saveState();
+  if (plasmaServiceNguyen) saveStateNguyen();
   process.exit(1);
 });

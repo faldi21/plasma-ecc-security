@@ -183,6 +183,11 @@ export interface EnvConfig {
   ROOT_CHAIN_UTXO_ADDRESS?: Address;
   PLASMA_CHAIN_UTXO_ADDRESS?: Address;
   PLASMA_CHAIN_UTXO_MERKLE_ADDRESS?: Address;  // Merkle baseline for benchmark
+  // Jalur B (Nguyen pairing accumulator)
+  ROOT_CHAIN_UTXO_NGUYEN_ADDRESS?: Address;
+  PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS?: Address;
+  /** Secret trapdoor `s` — see NguyenAccumulatorService.ts. Sensitive. */
+  NGUYEN_SECRET_S?: Hex;
 }
 
 // UTXO Types

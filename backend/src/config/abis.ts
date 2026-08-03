@@ -14,6 +14,8 @@ const PlasmaTokenABI = JSON.parse(readFileSync(join(__dirname, '../../abi/Plasma
 const rootChainUtxoPath = join(__dirname, '../../abi/RootChainUTXO.json');
 const plasmaChainUtxoPath = join(__dirname, '../../abi/PlasmaChainUTXO.json');
 const plasmaChainUtxoMerklePath = join(__dirname, '../../abi/PlasmaChainUTXOMerkle.json');
+const rootChainUtxoNguyenPath = join(__dirname, '../../abi/RootChainUTXONguyen.json');
+const plasmaChainUtxoNguyenPath = join(__dirname, '../../abi/PlasmaChainUTXONguyen.json');
 
 const RootChainUTXOABI = existsSync(rootChainUtxoPath)
   ? JSON.parse(readFileSync(rootChainUtxoPath, 'utf-8'))
@@ -23,6 +25,12 @@ const PlasmaChainUTXOABI = existsSync(plasmaChainUtxoPath)
   : null;
 const PlasmaChainUTXOMerkleABI = existsSync(plasmaChainUtxoMerklePath)
   ? JSON.parse(readFileSync(plasmaChainUtxoMerklePath, 'utf-8'))
+  : null;
+const RootChainUTXONguyenABI = existsSync(rootChainUtxoNguyenPath)
+  ? JSON.parse(readFileSync(rootChainUtxoNguyenPath, 'utf-8'))
+  : null;
+const PlasmaChainUTXONguyenABI = existsSync(plasmaChainUtxoNguyenPath)
+  ? JSON.parse(readFileSync(plasmaChainUtxoNguyenPath, 'utf-8'))
   : null;
 
 // Extract ABIs
@@ -34,6 +42,8 @@ export const plasmaTokenAbi = PlasmaTokenABI.abi;
 export const rootChainUtxoAbi = RootChainUTXOABI?.abi || [];
 export const plasmaChainUtxoAbi = PlasmaChainUTXOABI?.abi || [];
 export const plasmaChainUtxoMerkleAbi = PlasmaChainUTXOMerkleABI?.abi || [];
+export const rootChainUtxoNguyenAbi = RootChainUTXONguyenABI?.abi || [];
+export const plasmaChainUtxoNguyenAbi = PlasmaChainUTXONguyenABI?.abi || [];
 
 // ERC20 minimal ABI for Transfer events
 export const erc20Abi = [
@@ -83,4 +93,6 @@ export default {
   erc20Abi,
   rootChainUtxoAbi,
   plasmaChainUtxoAbi,
+  rootChainUtxoNguyenAbi,
+  plasmaChainUtxoNguyenAbi,
 };
