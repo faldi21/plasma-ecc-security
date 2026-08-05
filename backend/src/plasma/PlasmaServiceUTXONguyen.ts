@@ -7,6 +7,8 @@ import {
   type Hex,
   parseEventLogs,
   formatEther,
+  encodePacked,
+  keccak256,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { NguyenAccumulatorService } from '../accumulator/NguyenAccumulatorService.js';
@@ -36,6 +38,27 @@ interface SubmittedBlockEntry {
   utxoIds: Hex[];
 }
 
+// Auto block submission for Jalur B — tuned for its low, mostly-manual demo
+// traffic (unlike Jalur A's BLOCK_CONFIG in PlasmaServiceUTXO.ts, which is
+// tuned for TPS load testing: threshold 50 / timeout 30s). A single pending
+// transfer here should turn into a submitted block almost immediately rather
+// than sitting around for 30s.
+const BLOCK_CONFIG_NGUYEN = {
+  THRESHOLD: parseInt(process.env.NGUYEN_BLOCK_THRESHOLD || '1', 10),
+  TIMEOUT_MS: parseInt(process.env.NGUYEN_BLOCK_TIMEOUT_MS || '10000', 10),
+  MIN_INTERVAL_MS: parseInt(process.env.NGUYEN_BLOCK_MIN_INTERVAL_MS || '10000', 10),
+};
+
+/**
+ * The accumulator element committed for a spend, in reactive mode — see
+ * RootChainUTXONguyen.challengeExitWithSpendProof's docs. MUST match the
+ * contract's `keccak256(abi.encodePacked(exit.utxoId, "SPENT"))` exactly, or
+ * a witness generated here will never verify on-chain.
+ */
+function spentTag(utxoId: Hex): Hex {
+  return keccak256(encodePacked(['bytes32', 'string'], [utxoId, 'SPENT']));
+}
+
 export interface BlockCreationResultNguyen {
   blockNumber: string;
   transactionCount: number;
@@ -47,14 +70,15 @@ export interface BlockCreationResultNguyen {
  * Plasma Service for Jalur B (Nguyen pairing accumulator).
  *
  * Minimal integration on purpose (see docs/paper2-security-qa.md and the
- * approved plan): deposit -> transfer -> manual block submission -> witness
- * -> exit. No TPS runner, no gas calibration, no aggregated withdrawal —
- * those already exist for Jalur A and Jalur B's gas/proof-size numbers come
+ * approved plan): deposit -> transfer -> block submission -> witness -> exit.
+ * No TPS runner, no gas calibration — Jalur B's gas/proof-size numbers come
  * from test/AccumulatorBenchmark.t.sol instead.
  *
- * Unlike PlasmaServiceUTXO, block submission here is NOT automatic — the
- * pairing accumulator's value must be computed by this service (which holds
- * the secret `s`) and is only ever pushed on an explicit submitBlock() call.
+ * Block submission is automatic (see BLOCK_CONFIG_NGUYEN / startAutoBlockSubmission),
+ * tuned for low, mostly-manual demo traffic rather than Jalur A's TPS-load
+ * thresholds. submitBlock() itself still computes the pairing accumulator's
+ * value using the secret `s` this service holds — the timer just decides
+ * *when* to call it instead of requiring an explicit API call every time.
  */
 export class PlasmaServiceUTXONguyen {
   private readonly l1PublicClient: any;
@@ -69,13 +93,41 @@ export class PlasmaServiceUTXONguyen {
 
   // UTXOs added to the accumulator since the last submitBlock() call.
   private pendingUtxoIds: Hex[] = [];
+  // When the oldest currently-pending UTXO was added (null when none pending).
+  private pendingSince: number | null = null;
+  private lastBlockSubmitTime = 0;
+  private autoSubmitTimer: ReturnType<typeof setInterval> | null = null;
 
   private isCreatingBlock = false;
 
+  // All L1 writes share one operator wallet/nonce. submitBlock (from the auto
+  // timer), syncUtxoSpent, and registerTransferUtxo can now fire from
+  // overlapping requests (registerTransferUtxo runs in the background — see
+  // transferUtxo), so without this queue two concurrent writeContract calls
+  // can fetch the same pending nonce and one fails with "replacement
+  // transaction underpriced". Every l1WalletClient write chains onto this.
+  private l1WriteQueue: Promise<unknown> = Promise.resolve();
+
+  private async withL1Lock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.l1WriteQueue.then(fn, fn);
+    this.l1WriteQueue = run.catch(() => {});
+    return run;
+  }
+
   // Tracks, per L1 block, the cumulativeProduct snapshot + utxoIds committed
   // — needed to reconstruct witnesses for historical blocks and to resolve
-  // "which block was this utxoId committed in".
+  // "which block was this utxoId committed in". In reactive mode this also
+  // holds spentTag(utxoId) entries (see spentTag()) — submittedBlocks is
+  // element-agnostic, so no separate tracking structure is needed for those.
   private submittedBlocks: SubmittedBlockEntry[] = [];
+
+  // reactive mode only — exits seen via ExitStarted, not yet resolved
+  // (challenged or past their exitTime). exitId -> { utxoId, blockNumber }.
+  private watchedExits: Map<Hex, { utxoId: Hex; blockNumber: bigint; exitTime: bigint }> = new Map();
+  // reactive mode only — the L2 tx hash that spent a given utxoId, kept only
+  // for the informational spendingTxHash field in the on-chain event (see
+  // challengeExitWithSpendProof docs — it carries no verification weight).
+  private spendTxHashByUtxoId: Map<Hex, Hex> = new Map();
 
   /**
    * Private — use PlasmaServiceUTXONguyen.create() instead. The L1 chain id
@@ -126,6 +178,7 @@ export class PlasmaServiceUTXONguyen {
     this.accumulator = new NguyenAccumulatorService(envConfig.NGUYEN_SECRET_S);
 
     this.startL1EventMonitoring();
+    this.startAutoBlockSubmission();
 
     console.log('Plasma Service UTXO Nguyen initialized');
   }
@@ -167,10 +220,135 @@ export class PlasmaServiceUTXONguyen {
           }
         },
       });
+      if (envConfig.NGUYEN_EXIT_MODE === 'reactive') {
+        this.l1PublicClient.watchContractEvent({
+          address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
+          abi: rootChainUtxoNguyenAbi,
+          eventName: 'ExitStarted',
+          onLogs: async (logs: any[]) => {
+            for (const log of logs) {
+              const { exitId, utxoId } = log.args as any;
+              try {
+                const exit = (await this.l1PublicClient.readContract({
+                  address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
+                  abi: rootChainUtxoNguyenAbi,
+                  functionName: 'getExit',
+                  args: [exitId],
+                } as any)) as { blockNumber: bigint; exitTime: bigint };
+                this.watchedExits.set(exitId, {
+                  utxoId,
+                  blockNumber: exit.blockNumber,
+                  exitTime: exit.exitTime,
+                });
+                console.log(`[Jalur B][Watcher] Tracking exit ${exitId} for utxoId ${utxoId}`);
+                // The spend may already be committed (fraudulent exit against
+                // stale state) — don't wait for the next block submission.
+                await this.checkPendingChallenges();
+              } catch (error: any) {
+                console.error(`[Jalur B][Watcher] Failed to track ExitStarted ${exitId}:`, error.message);
+              }
+            }
+          },
+        });
+        console.log('[Jalur B][Watcher] Reactive exit-mode watcher started');
+      }
+
       console.log('[Jalur B] L1 event monitoring started');
     } catch (error: any) {
       console.error('[Jalur B] Error starting L1 monitoring:', error.message);
     }
+  }
+
+  /**
+   * Reactive mode only: check every currently-watched exit against locally
+   * tracked spentTag commitments, and challenge any whose UTXO was spent in
+   * a block after the exit's claimed blockNumber. Called after every block
+   * submission (a spend commit may have just landed) and immediately when a
+   * new exit is first observed (it may already be fraudulent against a
+   * spend committed earlier).
+   */
+  private async checkPendingChallenges(): Promise<void> {
+    const nowSec = BigInt(Math.floor(Date.now() / 1000));
+
+    for (const [exitId, watched] of this.watchedExits) {
+      if (nowSec >= watched.exitTime) {
+        // Challenge period over — nothing left to do for this exit either way.
+        this.watchedExits.delete(exitId);
+        continue;
+      }
+
+      const tag = spentTag(watched.utxoId);
+      const spendBlockNumber = this.getUtxoBlockNumber(tag);
+      if (spendBlockNumber === null) continue; // not spent (yet) as far as we know
+      if (BigInt(spendBlockNumber) <= watched.blockNumber) continue; // spend predates the exit's claimed block — not fraudulent
+
+      try {
+        const spendWitness = this.generateWitnessForBlock(tag, BigInt(spendBlockNumber));
+        const spendingTxHash = this.spendTxHashByUtxoId.get(watched.utxoId) ?? ('0x' + '00'.repeat(32)) as Hex;
+
+        const hash = await this.withL1Lock(async () => {
+          const h = await this.l1WalletClient.writeContract({
+            address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
+            abi: rootChainUtxoNguyenAbi,
+            functionName: 'challengeExitWithSpendProof',
+            args: [
+              exitId,
+              spendingTxHash,
+              BigInt(spendBlockNumber),
+              { x: BigInt(spendWitness.x), y: BigInt(spendWitness.y) },
+            ],
+          } as any);
+          await this.l1PublicClient.waitForTransactionReceipt({ hash: h });
+          return h;
+        });
+
+        console.log(`[Jalur B][Watcher] Challenged fraudulent exit ${exitId} (utxoId ${watched.utxoId}): ${hash}`);
+        this.watchedExits.delete(exitId);
+      } catch (error: any) {
+        console.error(`[Jalur B][Watcher] Challenge failed for exit ${exitId}:`, error.message);
+      }
+    }
+  }
+
+  private addPending(utxoId: Hex): void {
+    if (this.pendingUtxoIds.length === 0) {
+      this.pendingSince = Date.now();
+    }
+    this.pendingUtxoIds.push(utxoId);
+  }
+
+  private startAutoBlockSubmission(): void {
+    console.log('[Jalur B] Starting auto block submission...');
+    this.autoSubmitTimer = setInterval(() => {
+      this.checkAndSubmitBlock().catch((error: any) => {
+        console.error('[Jalur B][Auto Block] Submission failed:', error.message);
+      });
+    }, 1000);
+    console.log('[Jalur B] Auto block submission started');
+  }
+
+  public stopAutoBlockSubmission(): void {
+    if (this.autoSubmitTimer) {
+      clearInterval(this.autoSubmitTimer);
+      this.autoSubmitTimer = null;
+    }
+  }
+
+  private async checkAndSubmitBlock(): Promise<void> {
+    if (this.isCreatingBlock) return;
+    if (this.pendingUtxoIds.length === 0 || this.pendingSince === null) return;
+
+    const now = Date.now();
+    if (now - this.lastBlockSubmitTime < BLOCK_CONFIG_NGUYEN.MIN_INTERVAL_MS) return;
+
+    const thresholdReached = this.pendingUtxoIds.length >= BLOCK_CONFIG_NGUYEN.THRESHOLD;
+    const timeoutReached = now - this.pendingSince >= BLOCK_CONFIG_NGUYEN.TIMEOUT_MS;
+    if (!thresholdReached && !timeoutReached) return;
+
+    console.log(
+      `[Jalur B][Auto Block] Triggering submission (${thresholdReached ? 'threshold' : 'timeout'}): ${this.pendingUtxoIds.length} pending`
+    );
+    await this.submitBlock();
   }
 
   /** Create deposit UTXO on L2 and add it to the accumulator. */
@@ -189,7 +367,7 @@ export class PlasmaServiceUTXONguyen {
     await this.l2PublicClient.waitForTransactionReceipt({ hash });
 
     this.accumulator.add(utxoId);
-    this.pendingUtxoIds.push(utxoId);
+    this.addPending(utxoId);
 
     console.log(`[Jalur B] L2 deposit UTXO created + accumulated: ${utxoId}`);
     return { txHash: hash };
@@ -267,32 +445,63 @@ export class PlasmaServiceUTXONguyen {
 
     for (const utxoId of outputUtxoIds) {
       this.accumulator.add(utxoId);
-      this.pendingUtxoIds.push(utxoId);
+      this.addPending(utxoId);
     }
 
-    // Mirror the spend to L1 for any input that has an L1 record (i.e. an
-    // original deposit UTXO, not a previous transfer's L2-only output) — this
-    // closes the double-exit gap: without it, startExit could still succeed
-    // against a UTXO's now-stale L1 `spent == false` record even though it
-    // was already spent here on L2. Best-effort: an input that only exists
-    // on L2 (received via a prior transfer, no L1 record to sync) is skipped.
-    for (const utxoId of inputUtxoIds) {
-      try {
-        await this.syncUtxoSpent(utxoId, hash);
-      } catch (error: any) {
-        console.warn(`[Jalur B] syncUtxoSpent skipped for ${utxoId}: ${error.message}`);
+    if (envConfig.NGUYEN_EXIT_MODE === 'reactive') {
+      // Reactive/optimistic: no synchronous L1 write here at all — the
+      // transfer's caller sees success as soon as the L2 tx confirms. Instead
+      // commit spentTag(utxoId) to the accumulator for each input, so that if
+      // this UTXO is later exited fraudulently against a stale pre-spend
+      // block, the watcher (checkPendingChallenges) can prove the spend and
+      // challenge it before the exit period ends. This trades "double-exit
+      // prevented before it can start" for "double-exit reverted before
+      // funds leave the contract" — see docs/draft-paper2-outline.md
+      // section VII for the latency/security trade-off this is measuring.
+      for (const utxoId of inputUtxoIds) {
+        const tag = spentTag(utxoId);
+        this.accumulator.add(tag);
+        this.addPending(tag);
+        this.spendTxHashByUtxoId.set(utxoId, hash);
+      }
+    } else {
+      // Preventive (default — matches the currently-deployed Sepolia
+      // behavior): mirror the spend to L1 for any input that has an L1
+      // record (i.e. an original deposit UTXO, not a previous transfer's
+      // L2-only output) — this closes the double-exit gap: without it,
+      // startExit could still succeed against a UTXO's now-stale L1
+      // `spent == false` record even though it was already spent here on
+      // L2. Best-effort: an input that only exists on L2 (received via a
+      // prior transfer, no L1 record to sync) is skipped. Awaited
+      // (blocking): a delayed sync here would reopen the double-exit
+      // window, so the caller must not see "success" until this lands.
+      for (const utxoId of inputUtxoIds) {
+        try {
+          await this.syncUtxoSpent(utxoId, hash);
+        } catch (error: any) {
+          console.warn(`[Jalur B] syncUtxoSpent skipped for ${utxoId}: ${error.message}`);
+        }
       }
     }
 
-    // Register each output on L1 too — otherwise the recipient would have
-    // no L1 record at all and could never startExit funds they received.
-    for (const output of outputs) {
-      try {
-        await this.registerTransferUtxo(output.utxoId, output.owner, output.token, output.amount);
-      } catch (error: any) {
-        console.warn(`[Jalur B] registerTransferUtxo failed for ${output.utxoId}: ${error.message}`);
+    // Register each output on L1 too — otherwise the recipient would have no
+    // L1 record at all and could never startExit funds they received. NOT
+    // awaited BY THE CALLER: unlike syncUtxoSpent above, delaying this
+    // doesn't weaken anyone's security — it only delays when the recipient
+    // becomes exit-eligible, so it runs in the background instead of
+    // blocking the caller through 1-2 more L1 confirmations. The individual
+    // calls ARE awaited sequentially within this background chain, though —
+    // firing them all at once from the same operator wallet would race for
+    // the same nonce and fail with "replacement transaction underpriced".
+    void (async () => {
+      for (const output of outputs) {
+        try {
+          await this.registerTransferUtxo(output.utxoId, output.owner, output.token, output.amount);
+        } catch (error: any) {
+          console.warn(`[Jalur B] registerTransferUtxo failed for ${output.utxoId}: ${error.message}`);
+        }
       }
-    }
+    })();
 
     return { txHash: hash, outputUtxoIds, inputUtxoIds };
   }
@@ -316,13 +525,16 @@ export class PlasmaServiceUTXONguyen {
       const accumulatorValue = this.accumulator.getValue();
       const cumulativeProduct = this.accumulator.getCumulativeProduct();
 
-      const l1Hash = await this.l1WalletClient.writeContract({
-        address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
-        abi: rootChainUtxoNguyenAbi,
-        functionName: 'submitBlock',
-        args: [{ x: BigInt(accumulatorValue.x), y: BigInt(accumulatorValue.y) }, BigInt(txCount)],
-      } as any);
-      await this.l1PublicClient.waitForTransactionReceipt({ hash: l1Hash });
+      const l1Hash = await this.withL1Lock(async () => {
+        const hash = await this.l1WalletClient.writeContract({
+          address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
+          abi: rootChainUtxoNguyenAbi,
+          functionName: 'submitBlock',
+          args: [{ x: BigInt(accumulatorValue.x), y: BigInt(accumulatorValue.y) }, BigInt(txCount)],
+        } as any);
+        await this.l1PublicClient.waitForTransactionReceipt({ hash });
+        return hash;
+      });
 
       const blockNumber = (await this.l1PublicClient.readContract({
         address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
@@ -344,8 +556,18 @@ export class PlasmaServiceUTXONguyen {
         utxoIds: [...this.pendingUtxoIds],
       });
       this.pendingUtxoIds = [];
+      this.pendingSince = null;
+      this.lastBlockSubmitTime = Date.now();
 
       console.log(`[Jalur B] Block ${blockNumber} submitted (L1: ${l1Hash}, L2: ${l2Hash})`);
+
+      if (envConfig.NGUYEN_EXIT_MODE === 'reactive') {
+        // A spentTag committed in the block just submitted may resolve one
+        // of the exits we're watching — don't wait for the next event.
+        this.checkPendingChallenges().catch((error: any) => {
+          console.error('[Jalur B][Watcher] checkPendingChallenges failed:', error.message);
+        });
+      }
 
       return {
         blockNumber: blockNumber.toString(),
@@ -360,26 +582,30 @@ export class PlasmaServiceUTXONguyen {
 
   /** Mark a UTXO spent on L1 (mirrors an L2 spend — see transferUtxo). */
   public async syncUtxoSpent(utxoId: Hex, spendingTxHash: Hex): Promise<Hash> {
-    const hash = await this.l1WalletClient.writeContract({
-      address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
-      abi: rootChainUtxoNguyenAbi,
-      functionName: 'syncUtxoSpent',
-      args: [utxoId, spendingTxHash],
-    } as any);
-    await this.l1PublicClient.waitForTransactionReceipt({ hash });
-    return hash;
+    return this.withL1Lock(async () => {
+      const hash = await this.l1WalletClient.writeContract({
+        address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
+        abi: rootChainUtxoNguyenAbi,
+        functionName: 'syncUtxoSpent',
+        args: [utxoId, spendingTxHash],
+      } as any);
+      await this.l1PublicClient.waitForTransactionReceipt({ hash });
+      return hash;
+    });
   }
 
   /** Register an L1 record for an L2 transfer output (see transferUtxo). */
   public async registerTransferUtxo(utxoId: Hex, user: Address, token: Address, amount: bigint): Promise<Hash> {
-    const hash = await this.l1WalletClient.writeContract({
-      address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
-      abi: rootChainUtxoNguyenAbi,
-      functionName: 'registerTransferUtxo',
-      args: [utxoId, user, token, amount],
-    } as any);
-    await this.l1PublicClient.waitForTransactionReceipt({ hash });
-    return hash;
+    return this.withL1Lock(async () => {
+      const hash = await this.l1WalletClient.writeContract({
+        address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
+        abi: rootChainUtxoNguyenAbi,
+        functionName: 'registerTransferUtxo',
+        args: [utxoId, user, token, amount],
+      } as any);
+      await this.l1PublicClient.waitForTransactionReceipt({ hash });
+      return hash;
+    });
   }
 
   /** Generate a witness for `utxoId` against the block it was committed in. */

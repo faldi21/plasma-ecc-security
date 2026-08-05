@@ -37,6 +37,7 @@ export const envConfig: EnvConfig = {
   PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS: getEnvVar('PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS', false) as Address,
   PLASMA_TOKEN_ADDRESS_NGUYEN: getEnvVar('PLASMA_TOKEN_ADDRESS_NGUYEN', false) as Address,
   NGUYEN_SECRET_S: getEnvVar('NGUYEN_SECRET_S', false) as Hex,
+  NGUYEN_EXIT_MODE: (getEnvVar('NGUYEN_EXIT_MODE', false) || 'preventive') as 'preventive' | 'reactive',
 };
 
 export default envConfig;

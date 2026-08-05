@@ -1018,6 +1018,7 @@ app.get('/api/nguyen/config', async (_req: Request, res: Response) => {
     res.json({
       success: true,
       mode: 'NGUYEN',
+      exitMode: envConfig.NGUYEN_EXIT_MODE,
       ROOT_CHAIN_UTXO_NGUYEN_ADDRESS: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS,
       PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS: envConfig.PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS,
       PLASMA_TOKEN_ADDRESS: envConfig.PLASMA_TOKEN_ADDRESS_NGUYEN,
@@ -1163,6 +1164,7 @@ function gracefulShutdown(signal: string) {
 
   // Stop auto block submission
   plasmaService.stopAutoBlockSubmission();
+  if (plasmaServiceNguyen) plasmaServiceNguyen.stopAutoBlockSubmission();
 
   // Stop auto-save
   stopAutoSave();

@@ -191,6 +191,11 @@ export interface EnvConfig {
   PLASMA_TOKEN_ADDRESS_NGUYEN?: Address;
   /** Secret trapdoor `s` — see NguyenAccumulatorService.ts. Sensitive. */
   NGUYEN_SECRET_S?: Hex;
+  /** 'preventive' (default, current live behavior — sync spent to L1 on every
+   * transfer) or 'reactive' (Plasma-native optimistic exit game — skip the
+   * synchronous sync, rely on challengeExitWithSpendProof + a watcher
+   * instead). See docs/draft-paper2-outline.md section VII. */
+  NGUYEN_EXIT_MODE?: 'preventive' | 'reactive';
 }
 
 // UTXO Types
