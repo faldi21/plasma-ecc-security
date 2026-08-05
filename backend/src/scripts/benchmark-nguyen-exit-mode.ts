@@ -60,15 +60,30 @@ async function main() {
   // observes events from the point the subscription starts, so the
   // service's own DepositCreated watcher will never see it. Mirror it onto
   // L2 directly instead of waiting on a watcher that can't fire for this.
+  // getUserUtxos() returns ALL of this sender's L1 deposits, not just the one
+  // meant for this run (the same sender may have an older deposit already
+  // mirrored onto this L2 by a previous run against the same deployment) —
+  // try each until one hasn't been processed yet, instead of assuming [0].
   const l1DepositUtxoIds = await service.getUserUtxos(senderAccount.address);
   if (l1DepositUtxoIds.length === 0) {
     throw new Error('No L1 deposit UTXO found for sender — deposit() must be called before running this script');
   }
-  const depositUtxoId = l1DepositUtxoIds[0];
-  const l1Utxo = await service.getUtxo(depositUtxoId);
-  if (!l1Utxo) throw new Error('L1 UTXO lookup failed');
-  await service.createL2DepositUtxo(depositUtxoId, senderAccount.address, l1Utxo.token, l1Utxo.amount);
-  console.error(`[bench] mirrored deposit ${depositUtxoId} (${formatEther(l1Utxo.amount)} tokens) onto L2`);
+  let depositUtxoId: Hex | null = null;
+  for (const candidate of l1DepositUtxoIds) {
+    const l1Utxo = await service.getUtxo(candidate);
+    if (!l1Utxo) continue;
+    try {
+      await service.createL2DepositUtxo(candidate, senderAccount.address, l1Utxo.token, l1Utxo.amount);
+      depositUtxoId = candidate;
+      console.error(`[bench] mirrored deposit ${candidate} (${formatEther(l1Utxo.amount)} tokens) onto L2`);
+      break;
+    } catch (error: any) {
+      console.error(`[bench] ${candidate} already processed on this L2, trying next candidate...`);
+    }
+  }
+  if (!depositUtxoId) {
+    throw new Error('All L1 deposits for this sender are already processed on L2 — make a new deposit() first');
+  }
 
   const latenciesMs: number[] = [];
 
