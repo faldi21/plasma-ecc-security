@@ -164,6 +164,13 @@ contract RootChainUTXOMerkleExitTest is Test {
         rootChain.startExit(notIncludedUtxo, blockNumber, forgedWitness, proofForRealUtxo);
     }
 
+    /// @dev The leaf a spend-challenge proof must show inclusion of is NOT
+    /// the caller-supplied spendingTxHash — it's derived from the exited
+    /// utxoId itself (see challengeExitWithSpendProof docs).
+    function _spentLeaf(bytes32 utxoId) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked(utxoId, "SPENT"));
+    }
+
     /// @dev Challenge path mirrors the same gate: a genuinely spent UTXO can be
     /// challenged with a real Merkle proof of the spending tx's inclusion.
     function testChallengeExitWithSpendProof_SucceedsWithValidMerkleProof() public {
@@ -183,12 +190,14 @@ contract RootChainUTXOMerkleExitTest is Test {
         bytes32 exitId = keccak256(abi.encodePacked(user1, utxoId, depositBlock, block.timestamp));
 
         // Operator observes utxoId being spent on L2 and commits a new block
-        // whose Merkle tree genuinely includes the spending tx hash.
+        // whose Merkle tree genuinely includes spentLeaf(utxoId). spendingTxHash
+        // is passed only for the emitted event — no verification weight.
         bytes32 spendingTxHash = keccak256(abi.encodePacked("spend", utxoId));
+        bytes32 spentLeaf = _spentLeaf(utxoId);
         bytes32 otherSpendLeaf = keccak256("unrelated-spend");
-        (bytes32 spendRoot, bytes32[] memory spendProof) = _twoLeafTree(spendingTxHash, otherSpendLeaf);
+        (bytes32 spendRoot, bytes32[] memory spendProof) = _twoLeafTree(spentLeaf, otherSpendLeaf);
         (ECCAccumulator.Point memory spendAccVal, ECCAccumulator.Point memory spendWitness) =
-            _honestAccumulatorAndWitness(spendingTxHash);
+            _honestAccumulatorAndWitness(spentLeaf);
 
         vm.prank(operator);
         rootChain.submitBlock(spendAccVal, spendRoot, 1);
@@ -199,6 +208,45 @@ contract RootChainUTXOMerkleExitTest is Test {
         RootChainUTXO.Exit memory exit = rootChain.getExit(exitId);
         assertTrue(exit.challenged, "exit should be challenged");
         assertTrue(exit.processed, "exit should be processed");
+    }
+
+    /// @dev Regression test for the soundness gap fixed alongside Jalur B's:
+    /// before the fix, the contract verified Merkle inclusion of whatever
+    /// `spendingTxHash` the caller supplied, with no binding to `exit.utxoId`
+    /// — so ANY later-included leaf (not a genuine spend of THIS utxoId)
+    /// could challenge (and thus permanently block) a fully honest exit.
+    function testChallengeExitWithSpendProof_RevertsOnUnrelatedLeaf() public {
+        bytes32 utxoId = _deposit(user1, 100 * 10 ** 18);
+        bytes32 otherLeaf = keccak256("unrelated-tx");
+        (bytes32 depositRoot, bytes32[] memory depositProof) = _twoLeafTree(utxoId, otherLeaf);
+        (ECCAccumulator.Point memory accVal, ECCAccumulator.Point memory witness) =
+            _honestAccumulatorAndWitness(utxoId);
+
+        vm.prank(operator);
+        rootChain.submitBlock(accVal, depositRoot, 1);
+        uint256 depositBlock = rootChain.currentPlasmaBlock();
+
+        vm.prank(user1);
+        rootChain.startExit(utxoId, depositBlock, witness, depositProof);
+        bytes32 exitId = keccak256(abi.encodePacked(user1, utxoId, depositBlock, block.timestamp));
+
+        // A totally unrelated leaf (e.g. a different user's genuine transfer)
+        // gets included in a later block — utxoId itself was never spent.
+        bytes32 unrelatedLeaf = keccak256(abi.encodePacked("unrelated-tx", uint256(1234)));
+        bytes32 filler = keccak256("filler");
+        (bytes32 spendRoot, bytes32[] memory spendProof) = _twoLeafTree(unrelatedLeaf, filler);
+        (ECCAccumulator.Point memory spendAccVal, ECCAccumulator.Point memory spendWitness) =
+            _honestAccumulatorAndWitness(unrelatedLeaf);
+
+        vm.prank(operator);
+        rootChain.submitBlock(spendAccVal, spendRoot, 1);
+        uint256 spendBlock = rootChain.currentPlasmaBlock();
+
+        vm.expectRevert("Invalid spend Merkle proof");
+        rootChain.challengeExitWithSpendProof(exitId, unrelatedLeaf, spendBlock, spendWitness, spendProof);
+
+        RootChainUTXO.Exit memory exit = rootChain.getExit(exitId);
+        assertFalse(exit.challenged, "unrelated leaf must not be able to challenge an honest exit");
     }
 
     /// @dev Same forgery attempt on the challenge path: a spend hash that was

@@ -363,8 +363,22 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
 
     /**
      * @dev Challenge exit with proof that UTXO was spent on L2. Anyone can
-     * challenge by providing the spending tx hash, the block it was included
-     * in, and a membership witness for it (same O(1) proof, sound).
+     * challenge by providing the block the spend was committed in and a
+     * membership witness for it (same O(1) proof, sound).
+     *
+     * The element being proven is NOT the caller-supplied `spendingTxHash` —
+     * it is `keccak256(exit.utxoId, "SPENT")`, computed here from `exit`
+     * storage (trusted, not caller input). Binding the proof to a value
+     * derived from the specific UTXO being exited (rather than to an
+     * arbitrary caller-chosen hash) is what makes this sound: it was
+     * possible for a while, unnoticed, to "challenge" (and thus block) ANY
+     * exit — including a fully honest one — using a witness for a totally
+     * unrelated transaction, because nothing tied the proven element back to
+     * exit.utxoId. `spendingTxHash` is kept only as an off-chain reference
+     * in the emitted event; it carries no on-chain verification weight.
+     * The backend must accumulate `keccak256(utxoId, "SPENT")` (not the raw
+     * spending tx hash) for every consumed input — see
+     * PlasmaServiceUTXONguyen.transferUtxo.
      */
     function challengeExitWithSpendProof(
         bytes32 exitId,
@@ -383,8 +397,10 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
 
         PlasmaBlock storage spendBlock = plasmaBlocks[spendBlockNumber];
 
+        bytes32 spentTag = keccak256(abi.encodePacked(exit.utxoId, "SPENT"));
+
         require(
-            NguyenAccumulator.verifyMembership(spendWitness, uint256(spendingTxHash), spendBlock.accumulatorValue, srsG2S),
+            NguyenAccumulator.verifyMembership(spendWitness, uint256(spentTag), spendBlock.accumulatorValue, srsG2S),
             "Invalid spend membership proof"
         );
 

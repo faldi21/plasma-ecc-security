@@ -438,10 +438,22 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
     /**
      * @dev Challenge exit with proof that UTXO was spent on L2
      * Anyone can challenge by providing:
-     * 1. The spending transaction hash
+     * 1. The spending transaction hash (informational only, see below)
      * 2. Block number where spending occurred
-     * 3. Merkle inclusion proof for that spending tx in that block (sound)
+     * 3. Merkle inclusion proof for the spend of THIS utxoId in that block (sound)
      * 4. Legacy ECC witness (retained for benchmarking only, see startExit)
+     *
+     * The leaf being proven is NOT the caller-supplied `spendingTxHash` — it
+     * is `keccak256(exit.utxoId, "SPENT")`, computed here from `exit` storage
+     * (trusted, not caller input). Without this binding it was possible,
+     * unnoticed, to "challenge" (and thus permanently block) ANY exit —
+     * including a fully honest one — using a Merkle proof for a totally
+     * unrelated leaf, because nothing tied the proven leaf back to
+     * exit.utxoId. `spendingTxHash` is kept only as an off-chain reference in
+     * the emitted event; it carries no on-chain verification weight. The
+     * backend must include `keccak256(utxoId, "SPENT")` as a leaf (not the
+     * raw spending tx hash) for every consumed input when building a block's
+     * Merkle tree.
      */
     function challengeExitWithSpendProof(
         bytes32 exitId,
@@ -462,16 +474,18 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
 
         PlasmaBlock storage spendBlock = plasmaBlocks[spendBlockNumber];
 
+        bytes32 spentLeaf = keccak256(abi.encodePacked(exit.utxoId, "SPENT"));
+
         // Sound membership gate: Merkle inclusion proof against the block's root.
         require(
-            MerkleProof.verify(spendMerkleProof, spendBlock.merkleRoot, spendingTxHash),
+            MerkleProof.verify(spendMerkleProof, spendBlock.merkleRoot, spentLeaf),
             "Invalid spend Merkle proof"
         );
 
         // Legacy ECC witness check retained for benchmarking purposes only —
         // does NOT provide membership soundness on its own.
         require(
-            ECCAccumulator.verifyWithAccumulator(spendingTxHash, spendWitness, spendBlock.accumulatorValue),
+            ECCAccumulator.verifyWithAccumulator(spentLeaf, spendWitness, spendBlock.accumulatorValue),
             "Invalid spend proof"
         );
 

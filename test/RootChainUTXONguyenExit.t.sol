@@ -116,6 +116,14 @@ contract RootChainUTXONguyenExitTest is Test {
         rootChain.startExit(utxoId, blockNumber, accVal);
     }
 
+    /// @dev The element a spend-challenge witness must prove membership of
+    /// is NOT the caller-supplied spendingTxHash — it's derived from the
+    /// exited utxoId itself (see challengeExitWithSpendProof docs). Tests
+    /// below must commit/prove this exact tag or the challenge won't verify.
+    function _spentTag(bytes32 utxoId) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked(utxoId, "SPENT"));
+    }
+
     function testChallengeExitWithSpendProof_SucceedsWithValidWitness() public {
         bytes32 utxoId = _deposit(user1, 100 * 10 ** 18);
         NguyenAccumulator.G1Point memory depositAcc = _accumulatorFor(utxoId);
@@ -129,8 +137,11 @@ contract RootChainUTXONguyenExitTest is Test {
 
         bytes32 exitId = keccak256(abi.encodePacked(user1, utxoId, depositBlock, block.timestamp));
 
+        // Backend commits spentTag(utxoId) to the accumulator once it observes
+        // the L2 spend — spendingTxHash here is passed only for the emitted
+        // event, it carries no verification weight (see contract docs).
         bytes32 spendingTxHash = keccak256(abi.encodePacked("spend", utxoId));
-        NguyenAccumulator.G1Point memory spendAcc = _accumulatorFor(spendingTxHash);
+        NguyenAccumulator.G1Point memory spendAcc = _accumulatorFor(_spentTag(utxoId));
 
         vm.prank(operator);
         rootChain.submitBlock(spendAcc, 1);
@@ -141,6 +152,105 @@ contract RootChainUTXONguyenExitTest is Test {
         RootChainUTXONguyen.Exit memory exit = rootChain.getExit(exitId);
         assertTrue(exit.challenged, "exit should be challenged");
         assertTrue(exit.processed, "exit should be processed");
+    }
+
+    /// @dev Regression test for the soundness gap fixed alongside the
+    /// reactive/optimistic exit-mode work: before the fix, the contract
+    /// verified membership of the caller-supplied `spendingTxHash` directly,
+    /// with no binding to `exit.utxoId` at all — so ANY later-committed
+    /// element (not just a genuine spend of THIS utxoId) could be used to
+    /// challenge (and thus block) a fully honest exit. This must now revert.
+    function testChallengeExitWithSpendProof_RevertsOnUnrelatedElement() public {
+        bytes32 utxoId = _deposit(user1, 100 * 10 ** 18);
+        NguyenAccumulator.G1Point memory depositAcc = _accumulatorFor(utxoId);
+
+        vm.prank(operator);
+        rootChain.submitBlock(depositAcc, 1);
+        uint256 depositBlock = rootChain.currentPlasmaBlock();
+
+        vm.prank(user1);
+        rootChain.startExit(utxoId, depositBlock, W1_FIXED);
+        bytes32 exitId = keccak256(abi.encodePacked(user1, utxoId, depositBlock, block.timestamp));
+
+        // Some totally unrelated element (e.g. a different user's genuine
+        // transfer tx hash) gets committed in a later block — utxoId itself
+        // was never actually spent.
+        bytes32 unrelatedElement = keccak256(abi.encodePacked("unrelated-tx", uint256(1234)));
+        NguyenAccumulator.G1Point memory unrelatedAcc = _accumulatorFor(unrelatedElement);
+
+        vm.prank(operator);
+        rootChain.submitBlock(unrelatedAcc, 1);
+        uint256 unrelatedBlock = rootChain.currentPlasmaBlock();
+
+        vm.expectRevert("Invalid spend membership proof");
+        rootChain.challengeExitWithSpendProof(exitId, unrelatedElement, unrelatedBlock, W1_FIXED);
+
+        RootChainUTXONguyen.Exit memory exit = rootChain.getExit(exitId);
+        assertFalse(exit.challenged, "unrelated element must not be able to challenge an honest exit");
+    }
+
+    /// @dev Full happy path for the reactive/optimistic mode: an honest exit
+    /// with no spend-tag ever committed against it finalizes normally once
+    /// the exit period elapses.
+    function testFinalizeExit_SucceedsWhenNeverChallenged() public {
+        bytes32 utxoId = _deposit(user1, 100 * 10 ** 18);
+        NguyenAccumulator.G1Point memory depositAcc = _accumulatorFor(utxoId);
+
+        vm.prank(operator);
+        rootChain.submitBlock(depositAcc, 1);
+        uint256 depositBlock = rootChain.currentPlasmaBlock();
+
+        vm.prank(user1);
+        rootChain.startExit(utxoId, depositBlock, W1_FIXED);
+        bytes32 exitId = keccak256(abi.encodePacked(user1, utxoId, depositBlock, block.timestamp));
+
+        vm.warp(block.timestamp + rootChain.EXIT_PERIOD() + 1);
+
+        uint256 balanceBefore = token.balanceOf(user1);
+        vm.prank(user1);
+        rootChain.finalizeExit(exitId);
+
+        assertEq(token.balanceOf(user1), balanceBefore + 100 * 10 ** 18);
+        RootChainUTXONguyen.Exit memory exit = rootChain.getExit(exitId);
+        assertTrue(exit.processed, "exit should be processed");
+    }
+
+    /// @dev Core reactive-mode security assertion: a UTXO that was actually
+    /// spent (spentTag committed after the exit's claimed block) can be
+    /// challenged, and the fraudulent exit can then never be finalized —
+    /// this is the "optimistic" defense replacing the preventive
+    /// syncUtxoSpent path (see docs/draft-paper2-outline.md section VII).
+    function testFinalizeExit_RevertsAfterSuccessfulChallenge() public {
+        bytes32 utxoId = _deposit(user1, 100 * 10 ** 18);
+        NguyenAccumulator.G1Point memory depositAcc = _accumulatorFor(utxoId);
+
+        vm.prank(operator);
+        rootChain.submitBlock(depositAcc, 1);
+        uint256 depositBlock = rootChain.currentPlasmaBlock();
+
+        // Attacker (user1) already spent this UTXO on L2, but starts an exit
+        // against the older pre-spend block anyway — no syncUtxoSpent was
+        // called in reactive mode, so the contract's `utxo.spent` flag is
+        // still false and startExit succeeds.
+        vm.prank(user1);
+        rootChain.startExit(utxoId, depositBlock, W1_FIXED);
+        bytes32 exitId = keccak256(abi.encodePacked(user1, utxoId, depositBlock, block.timestamp));
+
+        NguyenAccumulator.G1Point memory spendAcc = _accumulatorFor(_spentTag(utxoId));
+        vm.prank(operator);
+        rootChain.submitBlock(spendAcc, 1);
+        uint256 spendBlock = rootChain.currentPlasmaBlock();
+
+        bytes32 spendingTxHash = keccak256(abi.encodePacked("spend", utxoId));
+        rootChain.challengeExitWithSpendProof(exitId, spendingTxHash, spendBlock, W1_FIXED);
+
+        vm.warp(block.timestamp + rootChain.EXIT_PERIOD() + 1);
+
+        // challengeExitWithSpendProof sets both `challenged` and `processed`
+        // — finalizeExit's `processed` check fires first (see require order).
+        vm.prank(user1);
+        vm.expectRevert("Exit already processed");
+        rootChain.finalizeExit(exitId);
     }
 
     /// @dev A transfer output has no L1 record until the operator registers
