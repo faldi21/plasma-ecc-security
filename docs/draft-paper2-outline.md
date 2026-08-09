@@ -154,6 +154,18 @@ karakter selain huruf/angka/tanda baca standar sesuai aturan IJIES.)*
   memenuhi `verify`. Sertakan bukti aljabar singkat + hasil test konkret
   (forge test yang mendemonstrasikan forge berhasil, sebagai artefak
   reproducible).
+  **[SELESAI per 9 Agustus 2026]** `test/ECCAccumulator.t.sol` — 3 test:
+  (1) `testVerify_SucceedsForGenuineMember` sanity check kasus jujur, (2)
+  `testVerify_ForgedWitnessSucceedsForArbitraryNonMember` — elemen yang
+  TIDAK PERNAH di-`add()` tetap lolos `verify()` pakai witness `w' = A -
+  e'·G`, (3) `testVerify_ForgedWitnessSucceedsForAnyElementWhatsoever` —
+  versi fuzz (256 run elemen acak) untuk menunjukkan ini bukan kebetulan
+  satu input. Poin kunci untuk narasi paper: fungsi yang menghitung witness
+  JUJUR (`w = A - e·G` untuk elemen asli) dan fungsi yang MEMALSUKAN witness
+  (`w' = A - e'·G` untuk elemen bukan-anggota) adalah **formula yang
+  identik** — skema ini secara struktural tidak bisa membedakan keduanya,
+  bukan sekadar "ada bug di implementasi." Semua 3 test PASS (termasuk 256
+  fuzz run), dijalankan bareng suite penuh (44/44 test, `forge test`).
 - Analisis kenapa keamanan sistem tetap bertahan secara empiris: registry
   `utxo.owner == msg.sender` di L1 adalah garda sebenarnya, bukan
   accumulator. Ini poin penting untuk section "lessons learned."
@@ -582,6 +594,14 @@ update 9 Agustus 2026 di atas.
 
 ## 5. Hal yang Perlu Diverifikasi/Dilengkapi Sebelum Submission
 
+- [x] PoC forge test untuk klaim Section III (`test/ECCAccumulator.t.sol`,
+      3 test termasuk 1 fuzz 256-run) ditulis per 9 Agustus 2026 — sebelumnya
+      klaim "`w' = A - e'*G` selalu lolos verify" cuma ada di bukti aljabar
+      teks, sekarang ada artefak reproducible-nya. Melengkapi trio pengujian
+      keamanan paper: (A) PoC exploit di skema lama [Section III, BARU], (B)
+      regression test attack yang sama gagal di skema yang sudah diperbaiki
+      [Section IV/V/VII, sudah ada], (C) validasi E2E adversarial di
+      deployment live Sepolia [Section VII update 9 Agustus, sudah ada].
 - [x] Formalisasi matematis + attack game + algoritma pseudocode untuk
       temuan section VII (unbound-witness di `challengeExitWithSpendProof`)
       ditulis per 9 Agustus 2026 — lihat subsection VII.A–D: model generik
