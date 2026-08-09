@@ -338,6 +338,193 @@ vs reaktif untuk menutup celah double-exit:
   witness-generation service — beda dengan Merkle yang witness-nya bisa
   dihitung siapa saja dari data publik).
 
+#### VII.A–D — Formalisasi Matematis, Attack Game, Fix, dan Algoritma
+
+*(Draft siap-transkrip untuk manuskrip — bisa jadi subsection VII.A–VII.D di
+badan teks utama, atau dipangkas ke Appendix kalau batas halaman IJIES ketat.
+Sekaligus mengisi item TODO "perlu konten tambahan sebelum 8 halaman" di
+section 5 bawah. Notasi konsisten dengan Section III: `A` = nilai akumulator,
+`e` = elemen, `w` = witness, `G`/`G1`/`G2` = generator kurva.)*
+
+**VII.A — Model formal generik**
+
+Sebuah *membership accumulator scheme* Σ = (Setup, Commit, ProveMem,
+VerifyMem) atas himpunan elemen `S = {e₁, …, eₙ}` didefinisikan sebagai:
+
+- `Setup(1^λ) → pp` — parameter publik (kosong/tanpa trapdoor untuk Merkle;
+  `srsG2S = s·G2` untuk Nguyen).
+- `Commit(pp, S) → A` — komitmen O(1) atas `S`.
+- `ProveMem(pp, S, eᵢ) → w` — witness bahwa `eᵢ ∈ S`.
+- `VerifyMem(pp, A, e, w) → {0,1}`.
+
+**Correctness**: `eᵢ ∈ S ⟹ VerifyMem(pp, Commit(pp,S), eᵢ, ProveMem(pp,S,eᵢ)) = 1`.
+
+**Soundness (informal)**: tidak ada adversary PPT yang bisa menghasilkan
+`(e*, w*)` dengan `e* ∉ S` sedemikian hingga `VerifyMem(pp, A, e*, w*) = 1`,
+kecuali dengan probabilitas dapat diabaikan di bawah asumsi tertentu (lihat
+instansiasi di bawah).
+
+**Instansiasi 1 — Merkle (Jalur A)**:
+- `Commit(S)` = akar Merkle atas `S` (hashing pasangan standar OZ
+  `MerkleProof`, `H` = keccak256).
+- `ProveMem(S, eᵢ)` = authentication path `π = (h₁,…,h_{⌈log n⌉})`.
+- `VerifyMem(root, e, π)`: rekonstruksi kandidat akar dari `e` dan `π`
+  secara iteratif via `H`, terima jika sama dengan `root`.
+- Soundness reduksi ke *collision-resistance* `H` (tanpa trapdoor sama
+  sekali — siapapun bisa hitung witness untuk elemen yang benar ada).
+
+**Instansiasi 2 — Nguyen pairing accumulator (Jalur B)**, atas BN254:
+```
+A   = (Π_{eᵢ∈S} (eᵢ + s)) · G1                    — Commit(S)
+w_j = (Π_{i≠j}  (eᵢ + s)) · G1                    — ProveMem(S, eⱼ)
+```
+dengan `s ∈ 𝔽_r` trapdoor rahasia (hanya dipegang backend operator),
+`srsG2S = s·G2` dipublikasikan. Persamaan verifikasi standar:
+```
+e(w, (s+e)·G2) = e(A, G2)
+```
+Di on-chain (EVM) tidak ada precompile untuk penjumlahan/perkalian skalar
+`G2`, jadi persamaan ini disusun ulang lewat bilinearity supaya semua suku
+dinamis (per-panggilan) berada di sisi `G1`, yang punya precompile
+(`ecAdd`/`ecMul` di `0x06`/`0x07`, `ecPairing` di `0x08`):
+```
+e(w,(s+e)G2) = e(w,sG2)·e(w,eG2) = e(w,sG2)·e(e·w,G2)
+            ⟹ e(w, sG2) · e(e·w − A, G2) = 1
+```
+— inilah persis `VerifyMem` di `NguyenAccumulator.verifyMembership`:
+`e(w, srsG2S) · e(e·w − A, G2) = 1`, hanya butuh `srsG2S` (tetap) dan
+generator `G2` di sisi G2, sisanya aritmetika `G1`.
+
+*Bukti correctness singkat*: untuk `eⱼ ∈ S`,
+`eⱼ·w_j − A = [eⱼ·Π_{i≠j}(eᵢ+s) − (eⱼ+s)·Π_{i≠j}(eᵢ+s)]·G1 = −s·w_j`,
+sehingga `e(w_j, sG2)·e(−s·w_j, G2) = e(w_j, sG2 − sG2) = 1`. ✓
+
+Soundness Nguyen reduksi ke asumsi **q-Strong Diffie-Hellman**: tanpa `s`,
+adversary tidak bisa menghitung `w*` untuk `e* ∉ S` yang lolos verifikasi
+(beda mendasar dengan skema additive vacuous Section III, yang tidak
+punya trapdoor sama sekali — `w' = A − e'·G` selalu lolos untuk `e'`
+sembarang, tanpa perlu memecahkan masalah keras apapun).
+
+**VII.B — Definisi formal *claim-binding* dan celah *unbound witness***
+
+Sebuah *exit claim* `C = (u, b, owner)` menyatakan "UTXO `u` termasuk di
+block `b` dan belum dibelanjakan." Menantang (*challenge*) klaim ini
+seharusnya membuktikan klaim sebaliknya: "`u` telah dibelanjakan di block
+`b' > b`" — bukan klaim independen "suatu elemen ada di suatu block."
+
+**Definisi (Claim-Binding).** Protokol `Π` yang memakai Σ untuk menyangkal
+klaim `C` bersifat *claim-bound* jika elemen `e` yang diverifikasi
+keanggotaannya adalah `e = φ(C)` untuk suatu fungsi deterministik `φ` yang
+dihitung dari *state on-chain tepercaya* (bukan diberikan bebas oleh
+pemanggil).
+
+**Protokol lama (tidak ter-bound)** — `ChallengeExit_old`:
+```
+ChallengeExit_old(exitId, e, b', w):
+    exit ← exits[exitId]
+    require ¬exit.processed ∧ (now < exit.exitTime)
+    require exit.blockNumber < b' ≤ currentBlock
+    A_b' ← blocks[b'].accumulatorValue
+    require VerifyMem(A_b', e, w) = 1        # e BEBAS dari caller — φ tak terdefinisi
+    exit.challenged, exit.processed ← true, true
+```
+
+**Attack game formal** — adversary 𝒜 melawan exit jujur `(exitId, u)` yang
+dimulai di block `b₀`, TANPA mengetahui apapun soal `u`:
+```
+𝒜(exitId, b₀):
+    tunggu blok b₁ > b₀, b₁ ≤ currentBlock   # pasti ada di chain aktif
+    ambil e₁, w₁ sembarang dengan e₁ ∈ S_{b₁}  # milik user LAIN, publik/dapat dihitung siapapun
+    kirim ChallengeExit_old(exitId, e₁, b₁, w₁)
+    # VerifyMem(A_{b₁}, e₁, w₁) = 1 by correctness Σ ⟹ exit diblokir
+```
+`𝒜` sukses dengan **probabilitas 1** (bukan cuma "advantage tak-diabaikan"),
+tanpa perlu mengetahui `u`, hanya butuh gas — ini BUKAN pelanggaran
+soundness Σ (VerifyMem berperilaku benar, `e₁` memang anggota), melainkan
+pelanggaran *claim-binding* di level protokol: `φ_old(C)` tidak terdefinisi
+(himpunan kosong constraint), sehingga klaim yang dibuktikan bukan lagi
+tentang `u`.
+
+**VII.C — Fix: fungsi binding `φ` dan protokol yang diperbaiki**
+
+Definisikan `φ(exitId) = H(exit.utxoId ∥ "SPENT")`, dibaca dari storage
+kontrak tepercaya (`exit.utxoId`), bukan parameter caller:
+```
+ChallengeExit_fixed(exitId, spendingTxHash, b', w):
+    exit ← exits[exitId]
+    require ¬exit.processed ∧ (now < exit.exitTime)
+    require exit.blockNumber < b' ≤ currentBlock
+    A_b' ← blocks[b'].accumulatorValue
+    e* ← H(exit.utxoId ∥ "SPENT")            # φ(exitId) — DIHITUNG, bukan diberikan
+    require VerifyMem(A_b', e*, w) = 1
+    exit.challenged, exit.processed ← true, true
+    emit ExitChallenged(exitId, msg.sender, spendingTxHash)  # log saja, no verification weight
+```
+Identik dipakai di kedua instansiasi (Merkle: `e*` jadi leaf; Nguyen: `e*`
+jadi elemen accumulator) — fix di level protokol, tidak menyentuh Σ sama
+sekali.
+
+**Argumen keamanan**: dengan `φ` tetap, 𝒜 sukses menantang exit jujur `u`
+hanya jika bisa menghasilkan `w` dengan `VerifyMem(A_b, φ(exitId), w) = 1`
+untuk suatu `b` — oleh soundness Σ, ini terjadi (kecuali probabilitas
+diabaikan) hanya jika `φ(exitId) = H(u ∥ "SPENT")` benar-benar
+ter-*Commit* di block `b`, yang hanya terjadi kalau operator memang
+memproses spend asli atas `u` (§VII.D). Keamanan protokol sekarang
+tereduksi persis ke soundness Σ yang sudah dibuktikan Section IV/V —
+celah level-protokol tertutup, tidak ada trade-off keamanan baru yang
+diperkenalkan.
+
+**VII.D — Desain proses: commit-on-spend & watcher reaktif**
+
+Supaya `ChallengeExit_fixed` bisa berfungsi, backend harus meng-commit
+`φ(u) = H(u ∥ "SPENT")` ke Σ setiap kali input `u` dibelanjakan di L2 —
+inilah yang menghubungkan sisi "defender" (operator jujur) dengan sisi
+"verifier" (kontrak L1) di atas. Dua mode operasional (bandingkan dengan
+trade-off latency di §VI.6.2):
+
+```
+Algorithm — CommitSpend(mode, inputs, outputs):     # dipanggil dari transferUtxo()
+    txHash ← L2.transferUtxo(inputs, outputs)        # selalu terjadi, L2-only
+    for u ∈ inputs:
+        if mode = PREVENTIVE:
+            await L1.syncUtxoSpent(u, txHash)         # blocking — u.spent=true di L1 SEKARANG
+        else:  # REACTIVE
+            Σ.commit(φ(u))                             # non-blocking — hanya update accumulator lokal
+            queue.push(WatchedSpend(u, currentBlock))
+    for o ∈ outputs:
+        async L1.registerTransferUtxo(o)               # tidak diawait di kedua mode — lihat §VI.6.2/6.3
+    return txHash
+```
+
+```
+Algorithm — ReactiveWatcher.checkPendingChallenges():  # dipanggil tiap ExitStarted & tiap submitBlock
+    for (exitId, u, b₀) ∈ watchedExits:
+        for (u', b_spend) ∈ recentlyCommittedSpends:
+            if u' = u ∧ b_spend > b₀ ∧ ¬exit[exitId].processed:
+                w ← Σ.ProveMem(φ(u), block[b_spend])
+                submit ChallengeExit_fixed(exitId, —, b_spend, w)
+                remove exitId dari watchedExits
+```
+
+Perbedaan mode: **preventif** menutup celah *sebelum* exit curang bisa
+dimulai (`u.spent` di L1 sudah `true` saat `startExit` dipanggil, jadi
+`startExit` sendiri revert) — biaya ditanggung di setiap transfer.
+**Reaktif** membiarkan exit curang *sempat dimulai* (karena `u.spent` di
+L1 masih `false`), lalu mengandalkan `ChallengeExit_fixed` +
+`ReactiveWatcher` untuk membatalkannya sebelum `exit.exitTime` — biaya
+dipindah ke jalur yang jarang terjadi (hanya saat ada exit curang), bukan
+ke setiap transfer jujur. **Ini sekaligus menunjukkan mengapa VII.A–C
+adalah prasyarat VII.D**: mode reaktif *secara desain* membiarkan window
+di mana klaim exit sementara "tampak sah" di L1 — kalau
+`ChallengeExit_old` (unbound) masih dipakai, window itu tidak pernah
+benar-benar tertutup oleh watcher (watcher akan mengirim proof untuk `u`,
+tapi kalaupun proof-nya untuk elemen yang salah tetap lolos verifikasi,
+maka SEBALIKNYA — proof untuk elemen yang salah oleh siapapun bisa
+membatalkan exit jujur manapun juga, seperti diformalkan §VII.B). Validasi
+empiris end-to-end kedua algoritma di atas (termasuk `ReactiveWatcher`
+membatalkan exit curang sungguhan di Sepolia asli dalam ~15 detik) — lihat
+update 9 Agustus 2026 di atas.
+
 ### VIII. Threats to Validity / Limitations
 - Benchmark gas/proof-size di `forge test` lokal (bukan mainnet), meski
   ini standar di literatur serupa.
@@ -395,6 +582,15 @@ vs reaktif untuk menutup celah double-exit:
 
 ## 5. Hal yang Perlu Diverifikasi/Dilengkapi Sebelum Submission
 
+- [x] Formalisasi matematis + attack game + algoritma pseudocode untuk
+      temuan section VII (unbound-witness di `challengeExitWithSpendProof`)
+      ditulis per 9 Agustus 2026 — lihat subsection VII.A–D: model generik
+      Σ=(Setup,Commit,ProveMem,VerifyMem), derivasi persamaan pairing
+      Nguyen dari kode asli, definisi formal *claim-binding* `φ`, attack
+      game adversary 𝒜 (sukses probabilitas 1, bukan cuma "advantage"),
+      dan 4 algoritma (`ChallengeExit_old`, `ChallengeExit_fixed`,
+      `CommitSpend`, `ReactiveWatcher`). Sekaligus mengisi TODO halaman
+      minimum di bawah.
 - [ ] Sitasi asli untuk accumulator Nguyen (tahun, venue, judul persis) —
       JANGAN dikarang, cari dari referensi asli yang dipakai saat
       implementasi `NguyenAccumulator.sol`.
