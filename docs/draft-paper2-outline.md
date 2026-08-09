@@ -1,0 +1,468 @@
+# Draft Outline Paper 2: Security Hardening Plasma-UTXO-ECC
+
+> Draft kerangka paper, disusun dari seluruh temuan eksperimen di branch
+> `feature/exit-merkle-proof` (Jalur A) dan `feature/pairing-accumulator`
+> (Jalur B). Konteks lengkap ada di `docs/paper2-security-qa.md`,
+> `docs/rekomendasi-paper2.md`, `docs/temuan.md`, `docs/benchmark-jalur-ab.md`.
+> Ini KERANGKA/DRAFT untuk didiskusikan, bukan manuskrip final — bagian
+> yang butuh sitasi eksternal ditandai `[CITATION NEEDED]` dan jangan
+> diisi dengan referensi karangan.
+
+**Target jurnal: International Journal of Intelligent Engineering and
+Systems (IJIES)**, https://inass.org/publications/pub-submissionguidelines/,
+template resmi: `docs/IJIES_Format.docx`. Batasan format yang mengikat
+draft ini:
+
+- Abstrak **maksimal 150 kata**, tanpa simbol/karakter khusus/ekspresi
+  matematis (jadi draft abstrak di bawah harus prosa, bukan ada persamaan
+  inline seperti di badan paper).
+- Sitasi numerik gaya IEEE: `[1]`, `[2,4-5]`, referensi diberi nomor urut
+  sesuai urutan kemunculan.
+- Panjang naskah **minimal 8 halaman** (2 kolom); >10 halaman kena biaya
+  tambahan USD50/halaman; tidak pakai template resmi kena denda USD100.
+- Bukan paper survei/review — harus riset asli dengan data eksperimen
+  sendiri (project ini cocok, semua angka di bawah dari implementasi &
+  pengukuran nyata, bukan simulasi/literatur).
+- Wajib ada section eksplisit: **Conflicts of Interest**, **Author
+  Contributions**, **Acknowledgments** (sudah ditambahkan di struktur
+  section bagian 4 di bawah).
+
+**Catatan penting soal istilah**: "optimistic" yang dipakai di bagian
+Discussion (VII) di bawah **BUKAN** "Optimistic Rollup" (kategori L2 yang
+berbeda — semua data transaksi diposting ke L1, fraud proof menantang
+hasil komputasi). Yang dimaksud adalah *exit game* Plasma sendiri yang
+memang secara tekstual bersifat optimistic (asumsikan jujur, tantang lewat
+`challengeExitWithSpendProof` dalam periode challenge) — sistem ini tetap
+Plasma (data TIDAK diposting ke L1, exit per-UTXO), bukan berpindah
+kategori L2. Istilah di section VII sudah disesuaikan supaya tidak
+ambigu.
+
+---
+
+## 1. Judul
+
+**JUDUL FINAL (dikonfirmasi user, 5 Agustus 2026):**
+
+> **"Sound Primitives Are Not Enough: A Recurring Unbound-Witness
+> Vulnerability in Plasma-UTXO Membership and Dispute Proofs"**
+
+**Catatan: paper ini TIDAK mereferensikan "Paper 1"** (fork/paper sebelumnya
+milik penulis) di manapun — statusnya masih under review, jadi judul dan
+seluruh naskah ditulis supaya paper ini berdiri sendiri (self-contained):
+skema ECC additif diposisikan sebagai "desain awal yang wajar dicoba"
+(naive/first design we evaluate), bukan "sistem produksi/publikasi kami
+sebelumnya yang ternyata salah". Judul ini menempatkan temuan paling
+orisinal paper ini — primitif accumulator yang SUDAH sound (Merkle atau
+pairing-based) tetap bisa menghasilkan sistem yang TIDAK sound kalau
+proof-nya tidak diikat ke klaim spesifik yang sedang dibuktikan — sebagai
+klaim inti, bukan terkubur sebagai temuan sampingan di balik "accumulator
+ECC-nya vacuous."
+
+*(Kandidat judul lain yang sempat dipertimbangkan, disimpan untuk konteks
+diskusi — bukan opsi aktif lagi: "Beyond the Accumulator: Two Independent
+Soundness Gaps in Plasma-UTXO Exit Mechanisms, and How We Found the Second
+One by Building It"; "From Vacuous Witnesses to Unbound Challenges:
+Auditing and Repairing Accumulator-Based Exit Games for Plasma-UTXO
+Systems".)*
+
+## 2. Abstrak (draft, prosa, cocok batas 150 kata IJIES)
+
+> Plasma-style Layer-2 UTXO systems rely on cryptographic accumulators so
+> users can prove a coin's membership in a committed block without a
+> logarithmic-size Merkle path. We first evaluate a naive additive
+> elliptic-curve accumulator for this purpose and show it provides no real
+> membership guarantee: any party can compute a witness for an arbitrary,
+> non-member coin without knowing any secret, because the scheme is
+> additively homomorphic. We design, implement, and evaluate two sound
+> remediations on the same production-style contracts: a Merkle inclusion
+> gate, and a pairing-based accumulator with constant proof size verified
+> through Ethereum's native pairing precompile. While implementing an
+> optimistic exit variant for the latter, we uncover a second, independent
+> soundness gap in both remediations' dispute mechanism: the proof
+> submitted to challenge a fraudulent exit is never bound to the specific
+> coin being challenged, letting anyone block an honest exit with an
+> unrelated proof. We fix this in both designs, add regression tests, and
+> show that closing it does not require redeploying the underlying
+> accumulator logic. We further measure transfer latency for a preventive
+> versus reactive double-spend defense on live testnet, observing a
+> three-order-of-magnitude reduction, and report a relayer concurrency
+> issue this exposed, together with its mitigation.
+
+*(cek ulang hitungan kata pas draft final — draft di atas perlu dipangkas
+ke bawah 150 kata, saat ini masih lebih panjang; prioritaskan memangkas
+kalimat terakhir/detail concurrency dulu sebelum bagian soundness gap
+kedua, karena itu bagian paling khas paper ini. Pastikan juga tidak ada
+karakter selain huruf/angka/tanda baca standar sesuai aturan IJIES.)*
+
+## 3. Kontribusi Utama (bullet, untuk halaman awal paper)
+
+1. **Menunjukkan secara konkret (bukan cuma klaim) bahwa accumulator ECC
+   additif A = (1+Σeᵢ)·G bersifat vacuous** — sertakan bukti forge attack
+   (`w' = A − e'·G` selalu lolos `verifyWithAccumulator`) sebagai proof of
+   concept, plus argumen kenapa keamanan sistem tetap bisa "terlihat aman"
+   secara empiris karena bersandar pada registry kepemilikan L1, bukan
+   pada accumulator itu sendiri.
+2. **Dua remediasi sound yang diterapkan ke kontrak yang sama persis**
+   (bukan sistem tiruan/toy), dengan migration path bertahap (Jalur A →
+   Jalur B) yang bisa jadi studi kasus penerapan security fix bertahap di
+   sistem yang punya alur exit live.
+3. **Temuan paling orisinal paper ini: gap soundness KEDUA yang independen
+   dari accumulator itu sendiri**, ditemukan justru SETELAH kedua remediasi
+   Jalur A/B dianggap sound — mekanisme dispute/challenge
+   (`challengeExitWithSpendProof`) di KEDUA desain remediasi memverifikasi
+   proof yang tidak terikat ke UTXO spesifik yang sedang di-challenge,
+   sehingga siapapun bisa memblokir exit yang JUJUR dengan proof yang tidak
+   berhubungan. Bug ini baru ketemu saat mengimplementasikan varian
+   optimistic/reaktif (bukan dari review desain di atas kertas), dan
+   munculnya identik di dua primitif berbeda (Merkle dan pairing-based) —
+   menunjukkan bahwa **primitif accumulator yang sound perlu tapi tidak
+   cukup**: binding antara proof dan klaim yang dibuktikan juga harus
+   dibuktikan secara eksplisit, bukan diasumsikan otomatis ikut sound
+   ketika primitifnya diganti. Diperbaiki di kedua kontrak tanpa mengubah
+   logika accumulator inti, dengan regression test untuk keduanya.
+4. **Benchmark apple-to-apple tiga skema** (ECC vacuous, Merkle, Nguyen
+   pairing) dengan metodologi yang sama persis (lihat
+   `docs/benchmark-jalur-ab.md`), termasuk temuan non-intuitif: skema yang
+   TIDAK aman justru paling mahal gas-nya.
+5. **Kontribusi sistem/rekayasa yang lebih jarang dibahas paper
+   kriptografi murni**: trade-off preventif vs optimistic/reaktif untuk
+   menutup celah double-exit di sistem UTXO yang di-relay operator, diukur
+   end-to-end di L1 testnet sungguhan (bukan simulasi) — reduksi latency
+   tiga orde magnitudo (~1800×) untuk mode reaktif dibanding preventif, dan
+   isu concurrency/nonce pada relayer tunggal yang terungkap saat
+   implementasi, beserta mitigasinya.
+
+## 4. Struktur Section yang Diusulkan
+
+### I. Introduction
+- Motivasi Plasma/Layer-2 UTXO, biaya O(log n) Merkle proof sebagai
+  masalah yang ingin dipecahkan accumulator (ringkas; angka TPS/throughput
+  baseline dari implementasi Jalur A kami sendiri di paper ini, bukan
+  rujukan ke publikasi lain).
+- Kontribusi utama (list di atas).
+
+### II. Background & Related Work
+- Plasma exit games, fraud proofs [CITATION NEEDED].
+- Cryptographic accumulators: RSA accumulator, bilinear-pairing
+  accumulator (Nguyen 2005) [CITATION NEEDED — perlu sitasi asli, jangan
+  dikarang tahun/venue-nya di draft final tanpa verifikasi].
+- BN254 pairing precompile di Ethereum (EIP-197) [CITATION NEEDED].
+
+### III. Problem: The Vacuous ECC Accumulator
+- Definisi skema additive: `A = (1+Σeᵢ)·G`, witness `w`, `verify(w, e, A)`.
+- **Serangan formal**: untuk elemen sembarang `e'`, `w' = A − e'·G` selalu
+  memenuhi `verify`. Sertakan bukti aljabar singkat + hasil test konkret
+  (forge test yang mendemonstrasikan forge berhasil, sebagai artefak
+  reproducible).
+- Analisis kenapa keamanan sistem tetap bertahan secara empiris: registry
+  `utxo.owner == msg.sender` di L1 adalah garda sebenarnya, bukan
+  accumulator. Ini poin penting untuk section "lessons learned."
+
+### IV. Remediation 1 — Merkle Inclusion Gate (Jalur A)
+- Desain: tambahkan `MerkleProof.verify` (OZ) sebagai syarat tambahan di
+  `startExit`/`challengeExitWithSpendProof`, root di-commit per block.
+- Trade-off: proof size O(log n), tapi pakai library matang/teraudit.
+- Bukti sound: test yang mem-forge witness ala-ECC lama dan menunjukkan
+  revert.
+
+### V. Remediation 2 — Pairing-Based (Nguyen) Accumulator (Jalur B)
+- Desain: `A = Π(eᵢ+s)·G` di BN254, verifikasi via `ecPairing`
+  (EIP-197), trapdoor `s` dipegang backend, publikasi `srsG2S = s·G2`.
+- Trust model: siapa pegang `s`, kenapa aman dipublikasikan `s·G2` (asumsi
+  discrete log), apa konsekuensi kalau `s` bocor (perlu bagian eksplisit
+  di paper — ini pertanyaan reviewer yang hampir pasti muncul).
+- Bukti sound: witness palsu (mis. hasil algebra manipulasi ala serangan
+  ECC lama) ditolak `verifyMembership`.
+
+### VI. Evaluation
+**6.1 Cryptographic cost (gas & proof size)** — tabel dari
+`docs/benchmark-jalur-ab.md`:
+
+| Skema | Proof size | Verify gas | Sound? |
+|---|---:|---:|:---:|
+| ECC additif (naive baseline) | 64 B (O(1)) | 1,042,830 | ❌ |
+| Merkle n=10 | 128 B | 15,014 | ✅ |
+| Merkle n=100 | 224 B | 22,146 | ✅ |
+| Merkle n=500 | 288 B | 26,869 | ✅ |
+| Merkle n=1000 | 320 B | 29,227 | ✅ |
+| Nguyen (pairing) | 64 B (O(1)) | 139,287 | ✅ |
+
+Temuan kunci untuk narasi paper:
+- ECC vacuous justru **paling mahal** (secp256k1 tanpa precompile native →
+  modular inverse manual on-chain).
+- Merkle tetap termurah gas-nya untuk n kecil–menengah, tapi proof size
+  tumbuh; Nguyen menang di titik crossover proof-size karena O(1) mutlak.
+- Nguyen membuktikan klaim inti: proof size SAMA PERSIS dengan skema lama
+  yang vacuous (64 byte), tapi sound.
+
+**6.2 Operational latency (kontribusi baru, belum ada di paper manapun
+setahu saya di ruang lingkup Plasma murni)** — hasil pengukuran nyata di
+Sepolia + Anvil untuk Jalur B:
+
+| Skenario | Sebelum optimasi | Sesudah optimasi |
+|---|---:|---:|
+| Relayed transfer (1 input, 2 output) — waktu sampai FE dapat respons sukses | ~40 detik (3 tx L1 berurutan: 1× syncUtxoSpent + 2× registerTransferUtxo) | ~17 detik (1× syncUtxoSpent; registerTransferUtxo dipindah ke background) |
+| Block commit setelah transfer pending | Manual (klik tombol operator) | Otomatis (~10 detik setelah ada tx pending, timer dicek tiap 1 detik) |
+
+Insight: closing celah "double-exit" (bukan bagian dari skema accumulator
+itu sendiri) menyumbang **>2× overhead latency** dibanding operasi L2
+murni — ini biaya yang jarang dilaporkan paper accumulator/ZK murni yang
+biasanya hanya melaporkan gas dan proof size di layer verifikasi, bukan
+biaya end-to-end sistem yang menggunakannya.
+
+**6.3 Concurrency/relayer bottleneck (temuan insidental, tapi layak jadi
+limitation section yang jujur)**:
+Selama implementasi, dua panggilan `registerTransferUtxo` yang dikirim
+nyaris bersamaan dari wallet operator yang sama menyebabkan collision
+nonce (`replacement transaction underpriced`) — menunjukkan bahwa model
+"satu operator/relayer, satu private key" pada rancangan Plasma seperti
+ini **tidak otomatis aman untuk transaksi konkuren** tanpa mekanisme
+antrean eksplisit. Kami menambahkan antrean in-process sebagai mitigasi
+(bukan solusi skalabilitas — masih strictly serial). Ini layak masuk
+sebagai limitation/future work eksplisit, bukan disembunyikan.
+
+### VII. A Second Soundness Gap: Unbound Witnesses in the Challenge Mechanism
+
+**Ini bagian paling orisinal paper — diposisikan sebagai temuan utama,
+bukan sub-bullet Discussion.** Ringkasan urutan naratif yang direkomendasikan
+untuk bagian ini di manuskrip final:
+
+1. **Klaim inti**: mengganti primitif accumulator dari yang vacuous (ECC
+   additif) ke yang sound (Merkle, pairing) TIDAK otomatis membuat seluruh
+   sistem sound — soundness primitif adalah syarat perlu, bukan cukup.
+   Setiap fungsi yang mengonsumsi sebuah proof harus juga membuktikan
+   proof itu terikat ke klaim spesifik yang sedang dibuktikan, bukan cuma
+   "suatu elemen yang valid ada di suatu block."
+2. **Bug konkret yang membuktikan klaim itu**: `challengeExitWithSpendProof`
+   di KEDUA remediasi (Jalur A/Merkle DAN Jalur B/pairing) memverifikasi
+   elemen (`spendingTxHash`/leaf) yang sepenuhnya caller-supplied, tidak
+   pernah terikat ke `exit.utxoId` yang sedang di-challenge. Akibatnya
+   siapapun bisa "menantang" (dan memblokir permanen) exit yang JUJUR
+   memakai proof milik transaksi lain yang sama sekali tidak berhubungan —
+   ini vektor DoS/griefing baru terhadap exit jujur, bukan sekadar "belum
+   diaktifkan" seperti anggapan awal. Munculnya identik di dua primitif
+   yang secara independen sudah dibuktikan sound (section IV, V) —
+   memperkuat klaim bahwa ini gap di level protokol/binding, bukan di
+   level primitif kriptografi.
+3. **Bagaimana ditemukan**: bukan dari review desain di atas kertas,
+   tapi saat benar-benar mengimplementasikan varian exit optimistic/reaktif
+   untuk Jalur B (lihat poin 4) dan menulis test adversarial untuknya —
+   argumen metodologis yang bisa ditekankan: soundness bug di jalur
+   sekunder/dorman gampang lolos audit desain, harus diuji lewat
+   implementasi + serangan konkret, bukan cuma dibaca.
+4. **Perbaikan**: elemen yang dibuktikan sekarang diturunkan dari
+   `exit.utxoId` yang tersimpan di storage kontrak
+   (`keccak256(exit.utxoId, "SPENT")`), bukan dari parameter caller —
+   `spendingTxHash` tetap ada di signature hanya untuk event/referensi
+   off-chain, tidak lagi punya bobot verifikasi. Tidak perlu mengubah
+   logika accumulator inti di kedua kontrak. Regresi test:
+   `testChallengeExitWithSpendProof_RevertsOnUnrelatedElement` (Jalur B)
+   dan `testChallengeExitWithSpendProof_RevertsOnUnrelatedLeaf` (Jalur A).
+
+**Konteks desain yang memunculkan temuan di atas** — trade-off preventif
+vs reaktif untuk menutup celah double-exit:
+- **Accumulator membuktikan inclusion, bukan ownership/non-double-spend.**
+  Ini pelajaran arsitektural terpisah: sistem butuh accumulator + (registry
+  L1 ATAU fraud-proof/challenge period) — bukan salah satu saja. Dua model:
+  - **Preventif**: sinkronkan status "spent" ke L1 saat itu juga (default
+    Jalur B) — mencegah double-exit sebelum dimulai, tapi menambah latency
+    per transfer.
+  - **Reaktif (Plasma-native optimistic exit game — BUKAN Optimistic
+    Rollup)**: andalkan `challengeExitWithSpendProof` sebagai satu-satunya
+    garis pertahanan — biaya dipindah dari "setiap transfer" ke "hanya
+    saat ada exit curang", tapi butuh watcher aktif dan mengubah asumsi
+    liveness. Ini sebenarnya lebih setia ke desain Plasma tekstual
+    (Plasma Cash/MVP) dibanding lapisan preventif yang sekarang dipakai —
+    data tetap tidak diposting ke L1, exit tetap per-UTXO, jadi TIDAK
+    mengubah sistem jadi Optimistic Rollup.
+
+    **DIIMPLEMENTASIKAN (bukan cuma proposal)** — per 5 Agustus 2026:
+    - Backend commit `keccak256(utxoId, "SPENT")` ke accumulator tiap input
+      di-consume (`PlasmaServiceUTXONguyen.transferUtxo`, mode
+      `NGUYEN_EXIT_MODE=reactive`), watcher otomatis pantau `ExitStarted` dan
+      submit `challengeExitWithSpendProof` kalau ketemu spend setelah block
+      exit-nya (lihat class docs `PlasmaServiceUTXONguyen.checkPendingChallenges`).
+    - **Latency transfer, preventif vs reaktif** — diukur dua kali dengan
+      `backend/src/scripts/benchmark-nguyen-exit-mode.ts`:
+      1. **Anvil lokal murni** (L1+L2 sama-sama instan-mine), 20 transfer/mode:
+         preventif avg 21.4 ms (min 17.7, max 28.6, median 21.2), reaktif avg
+         18.0 ms (min 14.6, max 20.5, median 18.4) — turun ~16%. Di sini
+         selisihnya HANYA mencerminkan overhead satu round-trip RPC + tx
+         tambahan (`syncUtxoSpent`), bukan manfaat sebenarnya dari
+         menghilangkan ketergantungan pada waktu block L1 nyata.
+      2. **L1 Sepolia asli + L2 Anvil lokal** (arsitektur produksi
+         sesungguhnya), deployment Nguyen segar (bukan kontrak demo live),
+         10 transfer/mode: preventif avg **34 061 ms / 34,1 detik** (min
+         12 747 ms, max 62 390 ms, median 37 102 ms — didominasi waktu
+         konfirmasi block Sepolia, ~12 detik/block, kadang nunggu >1 block),
+         reaktif avg **18,6 ms** (min 15,6, max 21,9, median 19,1 —
+         **identik dengan angka Anvil-lokal di atas**, karena mode reaktif
+         memang tidak pernah menyentuh L1 di jalur kritis, jadi latency-nya
+         tidak bergantung sama sekali L1-nya real atau lokal). **Speedup
+         terukur: ~1828× (avg), ~1943× (median)** — tiga orde magnitudo,
+         bukan sekadar "seharusnya turun drastis" seperti dugaan awal di
+         section ini, tapi terverifikasi dengan angka nyata di L1
+         sungguhan. Ini angka yang layak jadi headline result eksperimen
+         reaktif di paper, bukan cuma catatan sampingan.
+      **Catatan metodologis**: dari 10 transfer preventif di Sepolia, ~6
+      panggilan `syncUtxoSpent` revert dengan "UTXO does not exist" — bukan
+      bug, tapi artefak dari pola benchmark yang mengirim transfer beruntun
+      cepat sementara `registerTransferUtxo` untuk UTXO change hasil
+      transfer sebelumnya (dipanggil di background, tidak di-await) belum
+      sempat ter-konfirmasi di block Sepolia berikutnya saat transfer
+      selanjutnya butuh men-sync UTXO itu. Revert tetap butuh round-trip +
+      konfirmasi block penuh (sama seperti kalau sukses), jadi tidak
+      mendistorsi angka latency yang diukur — tapi perlu disebutkan sebagai
+      keterbatasan desain preventif itu sendiri: pada transfer berantai
+      cepat di L1 lambat, sinkronisasi background bisa tertinggal dari
+      transfer berikutnya.
+    - **Update 9 Agustus 2026**: kontrak demo live `RootChainUTXONguyen` di
+      Sepolia di-redeploy dengan fix soundness (section VII) + diaktifkan ke
+      `NGUYEN_EXIT_MODE=reactive` — sebelumnya angka latency di atas hanya
+      divalidasi di deployment benchmark terpisah, sekarang mode reaktif
+      juga sudah live di kontrak demo yang sama yang dipakai frontend.
+      Divalidasi ulang end-to-end di deployment baru ini, termasuk skenario
+      adversarial yang disengaja (bukan cuma happy path): exit curang atas
+      UTXO yang baru saja ditransfer (memanfaatkan celah reaktif — L1 belum
+      tahu UTXO itu sudah spent) berhasil "dimulai" seperti diprediksi, lalu
+      watcher backend otomatis mengirim `challengeExitWithSpendProof` dalam
+      ~15 detik (jauh di bawah `CHALLENGE_PERIOD`/`EXIT_PERIOD` 4-7 menit),
+      dan percobaan `finalizeExit` berikutnya atas exit yang sudah
+      di-challenge itu revert `"Exit already processed"` — dana tidak
+      pernah berpindah. Exit sah (bukan hasil forge) dari UTXO hasil
+      transfer tetap berhasil di-finalize normal. Alamat kontrak baru &
+      secret trapdoor tidak dicatat di file ini (lihat `.env`, gitignored),
+      hanya di memory sesi.
+- Trust model Nguyen: siapa pegang `s`, dan apa yang harus terjadi kalau
+  operator berhenti operasi/hilang (single point of failure pada
+  witness-generation service — beda dengan Merkle yang witness-nya bisa
+  dihitung siapa saja dari data publik).
+
+### VIII. Threats to Validity / Limitations
+- Benchmark gas/proof-size di `forge test` lokal (bukan mainnet), meski
+  ini standar di literatur serupa.
+- Evaluasi latency end-to-end baru di testnet (Sepolia) + Anvil lokal,
+  bukan mainnet dengan kongesti nyata — sebutkan eksplisit sebagai
+  batasan, jangan generalisasi ke kondisi mainnet congested.
+- **[SUDAH divalidasi ulang di Sepolia asli — lihat section VII]** Angka
+  latency preventif-vs-reaktif punya dua versi: Anvil lokal murni (~16%
+  selisih, cuma overhead RPC) dan L1 Sepolia asli + L2 Anvil (~1828× di
+  avg, ~1943× di median — didominasi waktu block L1 nyata). Yang dipakai
+  sebagai headline result HARUS angka Sepolia (lebih representatif ke
+  produksi), angka Anvil-murni cukup jadi pembanding metodologis di
+  lampiran/footnote. Tetap sebutkan eksplisit: hanya 10 transfer/mode di
+  Sepolia (bukan ratusan), dan testnet bukan mainnet congested — jangan
+  generalisasi speedup 1828× sebagai jaminan di kondisi congestion nyata
+  (kalaupun begitu, arah efeknya harusnya memperbesar selisih, bukan
+  mengecilkan, karena preventif makin parah kena congestion sementara
+  reaktif tetap tidak bergantung L1 sama sekali).
+- Jalur B belum diuji di bawah beban TPS tinggi/konkuren (`n` pengguna
+  simultan) — temuan concurrency di atas baru dari 2 transaksi, bukan
+  stress test sistematis.
+- Trapdoor `s` dipegang satu operator tunggal (bukan multi-party/threshold
+  setup) — perlu disebut eksplisit sebagai simplifikasi, bukan
+  diklaim sebagai desain produksi final.
+
+### IX. Conclusion & Future Work
+- Ringkas kontribusi — tekankan urutan naratifnya: accumulator vacuous →
+  dua remediasi sound → gap soundness KEDUA yang independen ditemukan di
+  mekanisme dispute kedua remediasi itu → diperbaiki + divalidasi dengan
+  speedup ~1800× di testnet nyata. Pesan penutup yang layak eksplisit:
+  audit soundness primitif accumulator saja tidak cukup untuk sistem
+  Plasma-UTXO — setiap jalur yang mengonsumsi proof (termasuk yang
+  reaktif/dorman) perlu diverifikasi binding-nya secara terpisah.
+- Future work konkret: (1) threshold/multi-party setup untuk trapdoor `s`,
+  (2) nonce-queue/relayer paralel untuk skalabilitas, (3) evaluasi di
+  bawah beban TPS tinggi untuk Jalur B (belum ada, beda dari Jalur A yang
+  sudah punya TPS runner), (4) audit sistematis fungsi-fungsi lain yang
+  mengonsumsi proof (bukan cuma exit path) untuk pola unbound-witness
+  serupa — motivasi langsung dari temuan section VII.
+
+### Conflicts of Interest *(wajib, format IJIES)*
+- Draft: "The authors declare no conflict of interest." — isi ulang kalau
+  ada situasi yang perlu diungkap.
+
+### Author Contributions *(wajib, format IJIES)*
+- Isi sesuai kontribusi riil tiap penulis, format:
+  "Conceptualization, ...; methodology, ...; software, ...; validation,
+  ...; formal analysis, ...; investigation, ...; writing—original draft,
+  ...; writing—review and editing, ...; supervision, ..." — sesuaikan
+  siapa mengerjakan apa (implementasi kontrak/backend/FE, eksperimen
+  benchmark, penulisan).
+
+### Acknowledgments *(wajib, format IJIES)*
+- Isi kalau ada pendanaan/dukungan institusi yang perlu disebut.
+
+## 5. Hal yang Perlu Diverifikasi/Dilengkapi Sebelum Submission
+
+- [ ] Sitasi asli untuk accumulator Nguyen (tahun, venue, judul persis) —
+      JANGAN dikarang, cari dari referensi asli yang dipakai saat
+      implementasi `NguyenAccumulator.sol`.
+- [ ] Sitasi Plasma/fraud proof asli (Buterin & Poon, atau turunannya yang
+      relevan) — cek referensi yang benar-benar dipakai.
+- [ ] Sitasi EIP-197 (spesifikasi resmi Ethereum, bukan blog pihak ketiga).
+- [x] Keputusan: varian "optimistic"/reaktif **diimplementasikan** (bukan
+      cuma proposal) per 5 Agustus 2026 — lihat detail lengkap + angka
+      latency + temuan soundness gap di section VII. Forge test sudah
+      lengkap (`test/RootChainUTXONguyenExit.t.sol`,
+      `test/RootChainUTXOMerkleExit.t.sol`).
+- [x] Validasi ulang angka latency di Sepolia asli (bukan cuma Anvil lokal)
+      — sudah dilakukan per 5 Agustus 2026, hasil ~1828× speedup (avg),
+      lihat section VII/VIII. Deployment benchmark terpisah dari kontrak
+      demo live, alamat dicatat di memory sesi (bukan di file ini).
+- [x] Kontrak demo live (`RootChainUTXONguyen`, Sepolia) di-redeploy per 9
+      Agustus 2026 dengan fix soundness section VII + mode reaktif aktif —
+      tidak lagi hanya divalidasi di deployment benchmark terpisah. Diuji
+      E2E termasuk skenario fraud-exit yang disengaja (lihat detail di
+      section VII di atas); watcher berhasil mem-block dana curang secara
+      on-chain, bukan cuma di simulasi/forge test.
+- [x] Keputusan: paper ini **tidak mereferensikan "Paper 1"** (status masih
+      under review) — abstrak, judul, dan section III sudah direframe
+      supaya self-contained (lihat catatan di section 1).
+- [x] Judul final dikonfirmasi user 5 Agustus 2026 — lihat section 1:
+      "Sound Primitives Are Not Enough: A Recurring Unbound-Witness
+      Vulnerability in Plasma-UTXO Membership and Dispute Proofs".
+- [ ] Abstrak draft di section 2 kemungkinan >150 kata dengan tambahan
+      narasi soundness gap kedua — perlu dipangkas ulang saat penulisan
+      manuskrip final, bukan cuma dihitung sekarang.
+- [x] Target jurnal: **IJIES** (lihat catatan format di atas file ini).
+- [x] Draft pertama manuskrip sudah ditulis LANGSUNG di `docs/IJIES_Format.docx`
+      (bukan Markdown lalu convert) per 5 Agustus 2026 — style template asli
+      dipakai (heading bernomor otomatis, Chapter Title, Table Grid, dst),
+      divalidasi render-nya via LibreOffice (7 halaman, semua section/tabel
+      tampil benar). Backup template kosong tersimpan di
+      `docs/IJIES_Format.blank-template.docx`. Semua 6 sitasi di References
+      diverifikasi nyata via pencarian web (Poon & Buterin 2017; Benaloh &
+      de Mare 1993; Nguyen 2005; Tartary et al. 2008 — caveat
+      collision-resistance Nguyen; EIP-197; OpenZeppelin MerkleProof),
+      TIDAK ada sitasi karangan.
+- [ ] **Belum diisi, perlu user**: nama & afiliasi penulis asli (masih
+      placeholder `[Author Name 1]`/`[Affiliation ...]`/`[email]`), isi
+      Author Contributions, isi Acknowledgments kalau ada.
+- [ ] Baru **7 halaman** (2 kolom) di render LibreOffice — di bawah batas
+      minimum 8 halaman IJIES. Perlu konten tambahan sebelum submission
+      (bukan sekadar padding — kandidat: detail lebih dalam di related
+      work, elaborasi bukti soundness Section III/IV/V, atau contoh
+      skenario serangan yang lebih rinci). Angka halaman bisa sedikit
+      berbeda kalau dibuka di Microsoft Word asli (bukan LibreOffice),
+      perlu dicek ulang di sana juga.
+- [ ] Abstrak PERSIS 150 kata (hitung manual via python-docx, split
+      whitespace) — pas di batas, disarankan dicek ulang pakai word-count
+      bawaan Word langsung sebelum submission karena cara hitung bisa
+      sedikit beda (mis. kata majemuk bertanda hubung).
+- [ ] Cek visual sekali lagi di Microsoft Word asli (bukan cuma
+      LibreOffice) sebelum submission — ada satu isu rendering yang sempat
+      ditemukan & diperbaiki di sesi ini (field code MACROBUTTON bawaan
+      template yang rusak kalau di-clone secara naif), kemungkinan kecil
+      ada isu serupa lain yang belum ketahuan di LibreOffice tapi muncul
+      di Word.
+
+## 6. Catatan
+
+Draft ini sengaja menonjolkan temuan session terakhir (latency, auto-block
+timing, concurrency/nonce) sebagai bagian evaluasi/discussion yang lebih
+jarang dibahas paper accumulator murni — ini yang menurut saya jadi
+pembeda paper ini dibanding paper "kami usulkan skema accumulator baru X"
+pada umumnya: paper ini punya cerita deployment nyata dari sistem yang
+salah → diperbaiki bertahap → diukur end-to-end, bukan cuma proof-of-concept
+di atas kertas.
