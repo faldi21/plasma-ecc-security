@@ -6,6 +6,8 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProof.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 import "./libraries/ECCAccumulator.sol";
 
 /**
@@ -436,30 +438,31 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
     }
 
     /**
-     * @dev Challenge exit with proof that UTXO was spent on L2
-     * Anyone can challenge by providing:
-     * 1. The spending transaction hash (informational only, see below)
-     * 2. Block number where spending occurred
-     * 3. Merkle inclusion proof for the spend of THIS utxoId in that block (sound)
-     * 4. Legacy ECC witness (retained for benchmarking only, see startExit)
+     * @dev Challenge exit with a spending tx signed by the UTXO's owner —
+     * see RootChainUTXONguyen.challengeExitWithSignedSpend for full docs on
+     * why this requires signed-spend authorization instead of trusting that
+     * an operator-committed spend tag was committed honestly. Same semantics
+     * here, just with a Merkle inclusion proof instead of a pairing witness
+     * for the spentLeaf membership check.
      *
-     * The leaf being proven is NOT the caller-supplied `spendingTxHash` — it
-     * is `keccak256(exit.utxoId, "SPENT")`, computed here from `exit` storage
-     * (trusted, not caller input). Without this binding it was possible,
-     * unnoticed, to "challenge" (and thus permanently block) ANY exit —
-     * including a fully honest one — using a Merkle proof for a totally
-     * unrelated leaf, because nothing tied the proven leaf back to
-     * exit.utxoId. `spendingTxHash` is kept only as an off-chain reference in
-     * the emitted event; it carries no on-chain verification weight. The
-     * backend must include `keccak256(utxoId, "SPENT")` as a leaf (not the
-     * raw spending tx hash) for every consumed input when building a block's
-     * Merkle tree.
+     * The unauthenticated predecessor of this function
+     * (`challengeExitWithSpendProof`, which verified spend-tag membership
+     * alone with no owner signature) has been removed from this production
+     * contract per TUGAS_REPO_LANJUTAN.md Tugas 1 — while callable, it let a
+     * malicious operator fabricate a spend tag for an unspent UTXO and
+     * cancel any honest exit through it, independently of whether this
+     * signed-spend function existed. A verbatim copy is kept for gas
+     * benchmarking only, on a test-only derived contract that is never
+     * deployed — see test/legacy/LegacyChallengeExitWithSpendProof.sol.
      */
-    function challengeExitWithSpendProof(
+    function challengeExitWithSignedSpend(
         bytes32 exitId,
-        bytes32 spendingTxHash,
+        bytes32[] calldata inputUtxoIds,
+        address[] calldata outputOwners,
+        uint256[] calldata outputAmounts,
+        uint256 nonce,
+        bytes calldata signature,
         uint256 spendBlockNumber,
-        ECCAccumulator.Point memory spendWitness,
         bytes32[] calldata spendMerkleProof
     ) external {
         Exit storage exit = exits[exitId];
@@ -468,35 +471,36 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
         require(!exit.challenged, "Exit already challenged");
         require(block.timestamp < exit.exitTime, "Challenge period ended");
 
-        // Spending must be after the UTXO was created
         require(spendBlockNumber > exit.blockNumber, "Spend must be after creation");
         require(spendBlockNumber <= currentPlasmaBlock, "Invalid spend block");
 
-        PlasmaBlock storage spendBlock = plasmaBlocks[spendBlockNumber];
+        bool utxoIsAnInput = false;
+        for (uint256 i = 0; i < inputUtxoIds.length; i++) {
+            if (inputUtxoIds[i] == exit.utxoId) {
+                utxoIsAnInput = true;
+                break;
+            }
+        }
+        require(utxoIsAnInput, "Signed tx does not spend this UTXO");
 
+        bytes32 txHash = keccak256(abi.encodePacked(inputUtxoIds, outputOwners, outputAmounts, nonce));
+        address signer = ECDSA.recover(MessageHashUtils.toEthSignedMessageHash(txHash), signature);
+        require(signer == exit.owner, "Signature not from UTXO owner");
+
+        PlasmaBlock storage spendBlock = plasmaBlocks[spendBlockNumber];
         bytes32 spentLeaf = keccak256(abi.encodePacked(exit.utxoId, "SPENT"));
 
-        // Sound membership gate: Merkle inclusion proof against the block's root.
         require(
             MerkleProof.verify(spendMerkleProof, spendBlock.merkleRoot, spentLeaf),
             "Invalid spend Merkle proof"
         );
 
-        // Legacy ECC witness check retained for benchmarking purposes only —
-        // does NOT provide membership soundness on its own.
-        require(
-            ECCAccumulator.verifyWithAccumulator(spentLeaf, spendWitness, spendBlock.accumulatorValue),
-            "Invalid spend proof"
-        );
-
-        // Mark exit as challenged
         exit.challenged = true;
         exit.processed = true;
 
-        // Mark UTXO as spent to prevent future exit attempts
         utxos[exit.utxoId].spent = true;
 
-        emit ExitChallenged(exitId, msg.sender, spendingTxHash);
+        emit ExitChallenged(exitId, msg.sender, txHash);
     }
 
     /**

@@ -66,6 +66,17 @@ export interface BlockCreationResultNguyen {
   l2TxHash: Hash;
 }
 
+/** Everything challengeExitWithSignedSpend needs to recompute txHash and
+ * recover the signer exactly as L2's transferUtxo did — see
+ * TUGAS_REPO_P7_T1_JAWABAN.md B0.1/B4. */
+interface SignedSpend {
+  inputUtxoIds: Hex[];
+  outputOwners: Address[];
+  outputAmounts: bigint[];
+  nonce: bigint;
+  signature: Hex;
+}
+
 /**
  * Plasma Service for Jalur B (Nguyen pairing accumulator).
  *
@@ -124,10 +135,15 @@ export class PlasmaServiceUTXONguyen {
   // reactive mode only — exits seen via ExitStarted, not yet resolved
   // (challenged or past their exitTime). exitId -> { utxoId, blockNumber }.
   private watchedExits: Map<Hex, { utxoId: Hex; blockNumber: bigint; exitTime: bigint }> = new Map();
-  // reactive mode only — the L2 tx hash that spent a given utxoId, kept only
-  // for the informational spendingTxHash field in the on-chain event (see
-  // challengeExitWithSpendProof docs — it carries no verification weight).
-  private spendTxHashByUtxoId: Map<Hex, Hex> = new Map();
+  // The full signed spending tx for every input utxoId ever consumed by
+  // transferUtxo — NOT just its hash. TUGAS_REPO_P7_T1 B0.2 found that only
+  // the tx hash was kept here before, which is useless for
+  // challengeExitWithSignedSpend (needs the actual signed fields to recover
+  // a signer). In-memory only (matches the rest of this service's
+  // persistence — see data/plasma-state-nguyen.json); a production
+  // deployment would need this durable (DB) so it survives a backend
+  // restart during an exit's challenge window.
+  private signedSpendByUtxoId: Map<Hex, SignedSpend> = new Map();
 
   /**
    * Private — use PlasmaServiceUTXONguyen.create() instead. The L1 chain id
@@ -282,18 +298,35 @@ export class PlasmaServiceUTXONguyen {
       if (spendBlockNumber === null) continue; // not spent (yet) as far as we know
       if (BigInt(spendBlockNumber) <= watched.blockNumber) continue; // spend predates the exit's claimed block — not fraudulent
 
+      // T1 fix (TUGAS_REPO_P7_T1_JAWABAN.md B1/B4): challengeExitWithSpendProof
+      // alone only proves SOME spend tag was committed, which this watcher
+      // itself commits on every spend — it can't tell a genuine spend from
+      // one it fabricated. challengeExitWithSignedSpend additionally requires
+      // the actual tx the owner signed, so without one on file, the exit
+      // can't be (and shouldn't be) challenged.
+      const signedSpend = this.signedSpendByUtxoId.get(watched.utxoId);
+      if (!signedSpend) {
+        console.warn(
+          `[Jalur B][Watcher] No signed spend on file for ${watched.utxoId} — cannot challenge exit ${exitId} (see B0.2/B4 gap).`
+        );
+        continue;
+      }
+
       try {
         const spendWitness = this.generateWitnessForBlock(tag, BigInt(spendBlockNumber));
-        const spendingTxHash = this.spendTxHashByUtxoId.get(watched.utxoId) ?? ('0x' + '00'.repeat(32)) as Hex;
 
         const hash = await this.withL1Lock(async () => {
           const h = await this.l1WalletClient.writeContract({
             address: envConfig.ROOT_CHAIN_UTXO_NGUYEN_ADDRESS!,
             abi: rootChainUtxoNguyenAbi,
-            functionName: 'challengeExitWithSpendProof',
+            functionName: 'challengeExitWithSignedSpend',
             args: [
               exitId,
-              spendingTxHash,
+              signedSpend.inputUtxoIds,
+              signedSpend.outputOwners,
+              signedSpend.outputAmounts,
+              signedSpend.nonce,
+              signedSpend.signature,
               BigInt(spendBlockNumber),
               { x: BigInt(spendWitness.x), y: BigInt(spendWitness.y) },
             ],
@@ -418,6 +451,18 @@ export class PlasmaServiceUTXONguyen {
       outputAmounts.push(change);
     }
 
+    // nonces[from] AT THIS MOMENT — the exact value the L2 contract reads to
+    // build txHash (PlasmaChainUTXONguyen.sol:184), and therefore the exact
+    // value `signature` must have been produced over. Captured before the
+    // write so a later challengeExitWithSignedSpend can reproduce the same
+    // txHash L2 verified (see TUGAS_REPO_P7_T1_JAWABAN.md B0.1/B4).
+    const nonce = (await this.l2PublicClient.readContract({
+      address: envConfig.PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS!,
+      abi: plasmaChainUtxoNguyenAbi,
+      functionName: 'nonces',
+      args: [from],
+    } as any)) as bigint;
+
     const hash = await this.l2WalletClient.writeContract({
       address: envConfig.PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS!,
       abi: plasmaChainUtxoNguyenAbi,
@@ -458,11 +503,12 @@ export class PlasmaServiceUTXONguyen {
       // prevented before it can start" for "double-exit reverted before
       // funds leave the contract" — see docs/draft-paper2-outline.md
       // section VII for the latency/security trade-off this is measuring.
+      const signedSpend: SignedSpend = { inputUtxoIds, outputOwners, outputAmounts, nonce, signature };
       for (const utxoId of inputUtxoIds) {
         const tag = spentTag(utxoId);
         this.accumulator.add(tag);
         this.addPending(tag);
-        this.spendTxHashByUtxoId.set(utxoId, hash);
+        this.signedSpendByUtxoId.set(utxoId, signedSpend);
       }
     } else {
       // Preventive (default — matches the currently-deployed Sepolia

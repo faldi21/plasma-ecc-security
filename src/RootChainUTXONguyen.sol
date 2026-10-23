@@ -5,6 +5,8 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 import "./libraries/NguyenAccumulator.sol";
 
 /**
@@ -362,27 +364,43 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
     }
 
     /**
-     * @dev Challenge exit with proof that UTXO was spent on L2. Anyone can
-     * challenge by providing the block the spend was committed in and a
-     * membership witness for it (same O(1) proof, sound).
+     * @dev Challenge exit with a spending tx signed by the UTXO's owner,
+     * fixing the gap in the removed, unauthenticated
+     * `challengeExitWithSpendProof`: that function
+     * only proves an operator *committed* a spend tag, which a malicious
+     * operator can fabricate for a UTXO that was never actually spent,
+     * letting it cancel any honest exit. This function additionally
+     * requires the actual signed spending transaction and verifies:
+     *   1. `exit.utxoId` is one of the tx's declared inputs (binding) —
+     *      without this, a signed tx that spends some OTHER UTXO of the
+     *      same owner could be replayed to challenge an unrelated exit;
+     *   2. the tx was signed by `exit.owner` (the UTXO's recorded owner,
+     *      identical to the L2 signer by construction — see
+     *      registerTransferUtxo/startExit and TUGAS_REPO_P7_T1 B0.3);
+     *   3. `spentLeaf = keccak256(exit.utxoId, "SPENT")` is a member of
+     *      the accumulator at `spendBlockNumber > exit.blockNumber` —
+     *      proving the spend was actually published after the exit
+     *      started, not merely signed-but-never-submitted.
+     * `txHash` is recomputed here with the exact same formula L2 uses
+     * (PlasmaChainUTXONguyen.sol's transferUtxo) so a signature valid
+     * there is valid here; see TUGAS_REPO_P7_T1 B1 for why this now
+     * replaces the "operator jujur" assumption with ECDSA unforgeability.
      *
-     * The element being proven is NOT the caller-supplied `spendingTxHash` —
-     * it is `keccak256(exit.utxoId, "SPENT")`, computed here from `exit`
-     * storage (trusted, not caller input). Binding the proof to a value
-     * derived from the specific UTXO being exited (rather than to an
-     * arbitrary caller-chosen hash) is what makes this sound: it was
-     * possible for a while, unnoticed, to "challenge" (and thus block) ANY
-     * exit — including a fully honest one — using a witness for a totally
-     * unrelated transaction, because nothing tied the proven element back to
-     * exit.utxoId. `spendingTxHash` is kept only as an off-chain reference
-     * in the emitted event; it carries no on-chain verification weight.
-     * The backend must accumulate `keccak256(utxoId, "SPENT")` (not the raw
-     * spending tx hash) for every consumed input — see
-     * PlasmaServiceUTXONguyen.transferUtxo.
+     * `challengeExitWithSpendProof` has been removed from this production
+     * contract per TUGAS_REPO_LANJUTAN.md Tugas 1 — while callable, it let a
+     * malicious operator fabricate a spend tag for an unspent UTXO and
+     * cancel any honest exit, regardless of this function's existence. A
+     * verbatim copy is kept for gas benchmarking only, on a test-only
+     * derived contract that is never deployed — see
+     * test/legacy/LegacyChallengeExitWithSpendProof.sol.
      */
-    function challengeExitWithSpendProof(
+    function challengeExitWithSignedSpend(
         bytes32 exitId,
-        bytes32 spendingTxHash,
+        bytes32[] calldata inputUtxoIds,
+        address[] calldata outputOwners,
+        uint256[] calldata outputAmounts,
+        uint256 nonce,
+        bytes calldata signature,
         uint256 spendBlockNumber,
         NguyenAccumulator.G1Point memory spendWitness
     ) external {
@@ -395,8 +413,20 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
         require(spendBlockNumber > exit.blockNumber, "Spend must be after creation");
         require(spendBlockNumber <= currentPlasmaBlock, "Invalid spend block");
 
-        PlasmaBlock storage spendBlock = plasmaBlocks[spendBlockNumber];
+        bool utxoIsAnInput = false;
+        for (uint256 i = 0; i < inputUtxoIds.length; i++) {
+            if (inputUtxoIds[i] == exit.utxoId) {
+                utxoIsAnInput = true;
+                break;
+            }
+        }
+        require(utxoIsAnInput, "Signed tx does not spend this UTXO");
 
+        bytes32 txHash = keccak256(abi.encodePacked(inputUtxoIds, outputOwners, outputAmounts, nonce));
+        address signer = ECDSA.recover(MessageHashUtils.toEthSignedMessageHash(txHash), signature);
+        require(signer == exit.owner, "Signature not from UTXO owner");
+
+        PlasmaBlock storage spendBlock = plasmaBlocks[spendBlockNumber];
         bytes32 spentTag = keccak256(abi.encodePacked(exit.utxoId, "SPENT"));
 
         require(
@@ -409,7 +439,7 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
 
         utxos[exit.utxoId].spent = true;
 
-        emit ExitChallenged(exitId, msg.sender, spendingTxHash);
+        emit ExitChallenged(exitId, msg.sender, txHash);
     }
 
     /**

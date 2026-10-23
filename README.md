@@ -186,6 +186,31 @@ cd frontend && npm run dev
 
 ---
 
+## Testing
+
+Run the full Foundry suite from the repo root:
+```bash
+forge test
+```
+
+Tests cited in the paper (security claims each one backs):
+
+| File | Claim |
+|---|---|
+| `test/ECCAccumulator.t.sol` | Section III — the additive ECC accumulator is vacuous: a forged witness `w' = A - e'·G` passes verification for ANY element, genuine or not. Run `forge test --match-contract ECCAccumulatorForgeryTest -vv`; the fuzz variant (`testVerify_ForgedWitnessSucceedsForAnyElementWhatsoever`) excludes `element ≡ 0 (mod secp256k1 order)` — an edge case in the test's own point-negation helper, not a weakening of the claim (see in-file comment) — and passes at both the default run count and `--fuzz-runs 10000`. |
+| `test/RootChainUTXOMerkleExit.t.sol`, `test/RootChainUTXONguyenExit.t.sol` | Claim-binding regression — a challenge must be bound to the exact UTXO it targets; a genuine membership proof for an unrelated, later-committed element must not be able to block an honest exit. `forge test --match-contract "RootChainUTXO(Merkle\|Nguyen)ExitTest"` |
+| `test/ChallengeExitWithSignedSpend.t.sol` | Signed-spend authorization fix — `challengeExitWithSignedSpend` requires an ECDSA signature from the UTXO's recorded owner over the actual spending tx (not just an operator-committed spend tag), on both gates. `forge test --match-contract ChallengeExitWithSignedSpend` |
+| `test/legacy/LegacyChallengeExitWithSpendProof.sol`, `test/LegacyChallengeSelectorRemoved.t.sol` | The unauthenticated predecessor (`challengeExitWithSpendProof`) is removed from both production contracts; a verbatim copy survives only on a non-deployed legacy contract for gas comparison. `forge test --match-contract LegacyChallengeSelectorRemoved` |
+| `test/SignedSpendChallengeGasBenchmark.t.sol`, `test/PreventiveModeGasBenchmark.t.sol` | Gas numbers behind Table III / Section V-B (`g_c`, `g_p`, signed-spend overhead). `forge test --match-contract "GasBenchmark" -vv` (isolated `gasleft()` measurements, not `--gas-report`, so the per-scenario numbers in `-vv` logs aren't mixed across different `n`). |
+| `test/DoubleExitAnalysis.t.sol` | Documents, rather than fixes, the double-exit limitation: the Merkle gate and Nguyen-reactive-without-watcher both let an already-spent deposit finalize an exit if nobody challenges it; Nguyen-preventive and Nguyen-reactive-with-watcher both reject it. `forge test --match-contract DoubleExit` |
+
+For gas numbers specifically:
+```bash
+forge test --gas-report
+```
+
+---
+
 ## API Endpoints
 
 | Method | Endpoint | Description |

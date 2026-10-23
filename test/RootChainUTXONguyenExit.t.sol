@@ -5,6 +5,7 @@ import "forge-std/Test.sol";
 import "../src/RootChainUTXONguyen.sol";
 import "../src/PlasmaToken.sol";
 import "../src/libraries/NguyenAccumulator.sol";
+import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 
 /**
  * @title RootChainUTXONguyenExitTest
@@ -28,7 +29,8 @@ contract RootChainUTXONguyenExitTest is Test {
     PlasmaToken public token;
 
     address public operator = address(0x1);
-    address public user1 = address(0x2);
+    uint256 constant USER1_PK = 0xA11CE;
+    address public user1;
 
     uint256 constant S = 99999;
     uint256 constant X2 = 54321;
@@ -48,6 +50,7 @@ contract RootChainUTXONguyenExitTest is Test {
     );
 
     function setUp() public {
+        user1 = vm.addr(USER1_PK);
         rootChain = new RootChainUTXONguyen(operator, SRS_G2_S);
         token = new PlasmaToken("Test Token", "TEST", 1_000_000 * 10 ** 18);
         token.transfer(user1, 1000 * 10 ** 18);
@@ -118,76 +121,24 @@ contract RootChainUTXONguyenExitTest is Test {
 
     /// @dev The element a spend-challenge witness must prove membership of
     /// is NOT the caller-supplied spendingTxHash — it's derived from the
-    /// exited utxoId itself (see challengeExitWithSpendProof docs). Tests
+    /// exited utxoId itself (see challengeExitWithSignedSpend docs). Tests
     /// below must commit/prove this exact tag or the challenge won't verify.
     function _spentTag(bytes32 utxoId) internal pure returns (bytes32) {
         return keccak256(abi.encodePacked(utxoId, "SPENT"));
     }
 
-    function testChallengeExitWithSpendProof_SucceedsWithValidWitness() public {
-        bytes32 utxoId = _deposit(user1, 100 * 10 ** 18);
-        NguyenAccumulator.G1Point memory depositAcc = _accumulatorFor(utxoId);
-
-        vm.prank(operator);
-        rootChain.submitBlock(depositAcc, 1);
-        uint256 depositBlock = rootChain.currentPlasmaBlock();
-
-        vm.prank(user1);
-        rootChain.startExit(utxoId, depositBlock, W1_FIXED);
-
-        bytes32 exitId = keccak256(abi.encodePacked(user1, utxoId, depositBlock, block.timestamp));
-
-        // Backend commits spentTag(utxoId) to the accumulator once it observes
-        // the L2 spend — spendingTxHash here is passed only for the emitted
-        // event, it carries no verification weight (see contract docs).
-        bytes32 spendingTxHash = keccak256(abi.encodePacked("spend", utxoId));
-        NguyenAccumulator.G1Point memory spendAcc = _accumulatorFor(_spentTag(utxoId));
-
-        vm.prank(operator);
-        rootChain.submitBlock(spendAcc, 1);
-        uint256 spendBlock = rootChain.currentPlasmaBlock();
-
-        rootChain.challengeExitWithSpendProof(exitId, spendingTxHash, spendBlock, W1_FIXED);
-
-        RootChainUTXONguyen.Exit memory exit = rootChain.getExit(exitId);
-        assertTrue(exit.challenged, "exit should be challenged");
-        assertTrue(exit.processed, "exit should be processed");
-    }
-
-    /// @dev Regression test for the soundness gap fixed alongside the
-    /// reactive/optimistic exit-mode work: before the fix, the contract
-    /// verified membership of the caller-supplied `spendingTxHash` directly,
-    /// with no binding to `exit.utxoId` at all — so ANY later-committed
-    /// element (not just a genuine spend of THIS utxoId) could be used to
-    /// challenge (and thus block) a fully honest exit. This must now revert.
-    function testChallengeExitWithSpendProof_RevertsOnUnrelatedElement() public {
-        bytes32 utxoId = _deposit(user1, 100 * 10 ** 18);
-        NguyenAccumulator.G1Point memory depositAcc = _accumulatorFor(utxoId);
-
-        vm.prank(operator);
-        rootChain.submitBlock(depositAcc, 1);
-        uint256 depositBlock = rootChain.currentPlasmaBlock();
-
-        vm.prank(user1);
-        rootChain.startExit(utxoId, depositBlock, W1_FIXED);
-        bytes32 exitId = keccak256(abi.encodePacked(user1, utxoId, depositBlock, block.timestamp));
-
-        // Some totally unrelated element (e.g. a different user's genuine
-        // transfer tx hash) gets committed in a later block — utxoId itself
-        // was never actually spent.
-        bytes32 unrelatedElement = keccak256(abi.encodePacked("unrelated-tx", uint256(1234)));
-        NguyenAccumulator.G1Point memory unrelatedAcc = _accumulatorFor(unrelatedElement);
-
-        vm.prank(operator);
-        rootChain.submitBlock(unrelatedAcc, 1);
-        uint256 unrelatedBlock = rootChain.currentPlasmaBlock();
-
-        vm.expectRevert("Invalid spend membership proof");
-        rootChain.challengeExitWithSpendProof(exitId, unrelatedElement, unrelatedBlock, W1_FIXED);
-
-        RootChainUTXONguyen.Exit memory exit = rootChain.getExit(exitId);
-        assertFalse(exit.challenged, "unrelated element must not be able to challenge an honest exit");
-    }
+    // NOTE (TUGAS_REPO_LANJUTAN.md Tugas 1): this file used to also cover
+    // challengeExitWithSpendProof's happy path and claim-binding regression
+    // directly on RootChainUTXONguyen. That function has been removed from
+    // this production contract (see RootChainUTXONguyen.sol docs on
+    // challengeExitWithSignedSpend) because it let a malicious operator
+    // fabricate a spend tag and cancel any honest exit without any owner
+    // signature. The same two scenarios are now covered, against the sound
+    // challengeExitWithSignedSpend, by
+    // test/ChallengeExitWithSignedSpend.t.sol::ChallengeExitWithSignedSpendNguyenTest
+    // (SucceedsWithGenuineSignedSpend, RevertsOnGenuineButUnrelatedMembershipProof).
+    // A verbatim copy of the removed function is kept for gas benchmarking
+    // only in test/legacy/LegacyChallengeExitWithSpendProof.sol.
 
     /// @dev Full happy path for the reactive/optimistic mode: an honest exit
     /// with no spend-tag ever committed against it finalizes normally once
@@ -241,12 +192,24 @@ contract RootChainUTXONguyenExitTest is Test {
         rootChain.submitBlock(spendAcc, 1);
         uint256 spendBlock = rootChain.currentPlasmaBlock();
 
-        bytes32 spendingTxHash = keccak256(abi.encodePacked("spend", utxoId));
-        rootChain.challengeExitWithSpendProof(exitId, spendingTxHash, spendBlock, W1_FIXED);
+        // The actual signed L2 spend, authorizing the challenge (production
+        // contract no longer accepts an unsigned spend tag alone).
+        bytes32[] memory inputs = new bytes32[](1);
+        inputs[0] = utxoId;
+        address[] memory outputs = new address[](1);
+        outputs[0] = address(0x4);
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = 100 * 10 ** 18;
+        bytes32 txHash = keccak256(abi.encodePacked(inputs, outputs, amounts, uint256(0)));
+        bytes32 digest = MessageHashUtils.toEthSignedMessageHash(txHash);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(USER1_PK, digest);
+        bytes memory signature = abi.encodePacked(r, s, v);
+
+        rootChain.challengeExitWithSignedSpend(exitId, inputs, outputs, amounts, 0, signature, spendBlock, W1_FIXED);
 
         vm.warp(block.timestamp + rootChain.EXIT_PERIOD() + 1);
 
-        // challengeExitWithSpendProof sets both `challenged` and `processed`
+        // challengeExitWithSignedSpend sets both `challenged` and `processed`
         // — finalizeExit's `processed` check fires first (see require order).
         vm.prank(user1);
         vm.expectRevert("Exit already processed");
