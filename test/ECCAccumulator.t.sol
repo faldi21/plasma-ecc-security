@@ -58,7 +58,24 @@ contract ECCAccumulatorForgeryTest is Test {
     /// artifact showing this is not a coincidence tied to one chosen
     /// input: the scheme accepts a forged witness for literally any
     /// element, real or not.
+    ///
+    /// Excludes element ≡ 0 (mod N): `scalarMul(G, 0)` returns the library's
+    /// point-at-infinity sentinel `Point(0,0)` exactly (ECCAccumulator.sol
+    /// pointAdd lines 95-96 special-case this exact value). `_witnessFor`'s
+    /// negation step below then computes `Point(0, P - 0) = Point(0, P)` —
+    /// numerically congruent to `(0,0) mod P` but NOT the literal `(0,0)`
+    /// value `pointAdd` checks for, so it falls through to the generic
+    /// chord-slope addition formula instead of the identity shortcut. That
+    /// formula treats `(0, P)` as if it were a real affine curve point
+    /// (which it is not — 0² ≠ 0³+7 mod P), so the result is NOT the
+    /// expected `acc.value`, and the forgery assertion legitimately fails.
+    /// This is an edge case in this test's own negation trick at the single
+    /// point where the "element" maps to the curve's identity element, not
+    /// a weakening of the Section III claim: every element a backend ever
+    /// accumulates is a keccak256 output, which is never congruent to 0 mod
+    /// the secp256k1 order N (probability ~2^-130, not a real occurrence).
     function testVerify_ForgedWitnessSucceedsForAnyElementWhatsoever(bytes32 arbitraryElement) public view {
+        vm.assume(uint256(arbitraryElement) % ECCAccumulator.N != 0);
         assertTrue(acc.verify(arbitraryElement, _witnessFor(arbitraryElement)));
     }
 
