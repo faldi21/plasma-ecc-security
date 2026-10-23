@@ -186,6 +186,67 @@ karakter selain huruf/angka/tanda baca standar sesuai aturan IJIES.)*
 - Bukti sound: witness palsu (mis. hasil algebra manipulasi ala serangan
   ECC lama) ditolak `verifyMembership`.
 
+#### V.A — Sejauh mana model adversary Tartary et al. relevan ke deployment ini
+
+Analisis per 10 Agustus 2026 (murni teoritis/desain, bukan lab test —
+tidak ada kode yang diubah). Manuskrip (`docs/IJIES_Format.docx`,
+paragraf akhir Section V dan paragraf Threats to Validity) sudah jujur
+bilang: kita menguji soundness Nguyen hanya terhadap adversary yang
+forge witness untuk elemen sembarang SETELAH elemen itu ter-commit, dan
+TIDAK independently re-verify di bawah model Tartary et al. [4] — model
+yang lebih kuat, di mana adversary bisa mempengaruhi *elemen mana yang
+di-commit* sejak awal, bukan cuma pilih target belakangan.
+
+**Cek konkret ke kode**: elemen apa saja yang benar-benar di-accumulate
+di deployment ini, dan siapa yang mengontrol nilainya?
+- Deposit UTXO ID (`RootChainUTXONguyen._createDepositUtxo`, baris
+  186–199): `utxoId = keccak256(user, token, amount, depositNonce,
+  block.timestamp, block.number)`. `depositNonce` adalah counter
+  on-chain (bukan pilihan bebas caller), `block.timestamp`/`block.number`
+  di luar kendali caller sepenuhnya (miner/validator punya sedikit
+  slack, bukan attacker kita).
+- Transfer output UTXO ID (`PlasmaChainUTXONguyen._createOutputs`, baris
+  223–251): `outputUtxoId = keccak256(txHash, i, block.timestamp)`, dan
+  `txHash` sendiri = `keccak256(inputUtxoIds, outputOwners,
+  outputAmounts, nonces[sender])` — semuanya sudah melalui hash, bukan
+  nilai mentah.
+- Spend tag untuk challenge (`keccak256(exit.utxoId, "SPENT")`,
+  section VII): turunan hash dari UTXO ID yang sudah ada, bukan input
+  baru.
+- Elemen yang benar-benar masuk ke `NguyenAccumulator.verifyMembership`
+  selalu `uint256(utxoId-atau-spentTag)` — scalar hasil reduksi mod
+  group order BN254 (`n*P == (n mod groupOrder)*P`, lihat baris 88 di
+  `NguyenAccumulator.sol`), bukan nilai scalar yang dipilih bebas.
+
+**Argumen mitigasi (bukan bukti formal)**: karena SETIAP elemen yang
+di-commit adalah keluaran `keccak256` dari field-field transaksi (bukan
+scalar mentah yang caller boleh tentukan sendiri), serangan gaya Tartary
+yang mengeksploitasi *hubungan aljabar terpilih* antar elemen (atau
+antara elemen dan `s`) mengharuskan attacker menemukan preimage hash
+yang menghasilkan scalar target spesifik — itu setara dengan mematahkan
+(second-)preimage resistance `keccak256`, bukan memanfaatkan struktur
+aljabar accumulator itu sendiri. ini pola "hash-before-accumulate" yang
+umum dipakai untuk memutus correlated-input attack di skema berbasis
+pairing/aljabar lain. **Tapi ini BUKAN reduksi keamanan formal** — kita
+tidak membuktikan (atau mengklaim) bahwa hash-before-accumulate
+menganulir SELURUH kelas serangan yang Tartary temukan; itu argumen
+informal soal permukaan serangan praktis di deployment SPESIFIK ini,
+bukan re-analisis kriptografis penuh terhadap konstruksi Nguyen sendiri.
+
+**Rekomendasi untuk manuskrip**: tambahkan paragraf pendek ini sebagai
+elaborasi caveat Tartary yang sudah ada (Section V penutup + Threats to
+Validity) — upgrade dari "kami tidak re-verify, titik" menjadi "kami
+tidak re-verify secara formal, TAPI berikut alasan konkret kenapa
+permukaan serangan spesifik yang Tartary temukan kemungkinan besar tidak
+langsung applicable ke cara elemen kami di-generate — dan ini tetap
+bukan pengganti bukti formal." Ini menaikkan rigor tanpa overclaim,
+konsisten dengan gaya paper yang sudah ada di caveat Tartary yang lama.
+**Tidak ada test forge baru yang relevan ditambahkan** — poin ini murni
+soal kontrol atas ruang input (preimage hash), bukan sesuatu yang bisa
+didemonstrasikan lewat unit test (infeasibility membalik keccak256 bukan
+properti yang forge test bisa "buktikan", cuma properti kriptografi
+standar yang diasumsikan).
+
 ### VI. Evaluation
 **6.1 Cryptographic cost (gas & proof size)** — tabel dari
 `docs/benchmark-jalur-ab.md`:
@@ -232,6 +293,93 @@ ini **tidak otomatis aman untuk transaksi konkuren** tanpa mekanisme
 antrean eksplisit. Kami menambahkan antrean in-process sebagai mitigasi
 (bukan solusi skalabilitas — masih strictly serial). Ini layak masuk
 sebagai limitation/future work eksplisit, bukan disembunyikan.
+
+**6.4 Throughput/concurrency Jalur B kini punya evaluasi setara Jalur A**
+(dikerjakan 10 Agustus 2026): `backend/src/plasma/TpsTestRunner.ts`
+sebelumnya cuma mendukung mode `'ecc'`/`'merkle'`; ditambah mode
+`'nguyen'` (targetkan `PlasmaChainUTXONguyen` via
+`PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS`/`PLASMA_TOKEN_ADDRESS_NGUYEN`,
+divalidasi lewat endpoint `/api/test/tps/start`). Satu batasan struktural
+dicatat eksplisit lewat guard runtime (bukan cuma komentar): mode
+`'nguyen'` TIDAK mendukung `batchSize > 1` atau `flushPendingChunkSize`,
+karena `PlasmaChainUTXONguyen.sol` belum punya `transferUtxoBatch`/
+`createDepositUtxoBatch`/`createBlockChunked` (beda dari Jalur A/ECC yang
+sudah punya varian batch) — permintaan dengan `batchSize>1` di mode ini
+sengaja direject dengan pesan error jelas, bukan diam-diam fallback ke
+single-tx.
+
+Diverifikasi end-to-end di local Anvil (bukan cuma typecheck): dua smoke
+run (5 tx/concurrency 2 → 5/5 sukses; 15 tx/concurrency 3 → 15/15 sukses,
+~165 TPS instan-mined) sebelum funding wallet test (`PK_USER_A/B/C`)
+diperbaiki (awalnya gagal semua dengan "exceeds balance of account" —
+bukan bug kode, wallet test lokal kehabisan ETH gas dari sesi lama; sudah
+di-top-up dari akun default Anvil untuk verifikasi ini).
+
+**INI BARU smoke test, BUKAN throughput evaluation yang layak dikutip di
+paper** — N=5/15 cuma membuktikan kapabilitasnya jalan end-to-end (address
+resolution, ABI, guard batch, funding, transfer, createBlock periodik,
+revert-after-test semuanya benar). Untuk angka yang layak jadi Tabel di
+Section VI paper (mirroring evaluasi TPS Jalur A yang sudah ada), perlu
+run sesungguhnya dengan N besar (mis. 100-200 tx, concurrency 1-3,
+beberapa repeat via `/api/test/tps/start-multi`) — belum dilakukan sesi
+ini, masih TODO terpisah kalau mau angka throughput Jalur B masuk paper.
+
+**6.5 Sample size latency dinaikkan n=10 → n=30 + confidence interval**
+(dikerjakan 11 Agustus 2026, item #2 dari daftar terbuka). Angka lama di
+§VII (n=10 preventif/reaktif, ~1828× speedup) TETAP DIPERTAHANKAN di
+dokumen ini sebagai catatan historis — angka baru ini MELENGKAPI, bukan
+menggantikan tanpa jejak. `benchmark-nguyen-exit-mode.ts` diperluas
+menghitung stdev, standard error, dan 95% CI (t-distribution, tabel
+t-value + interpolasi df kecil) — lihat kode untuk detail
+`tCriticalValue95()`.
+
+Dijalankan terhadap deployment throwaway BARU (bukan kontrak demo live,
+bukan juga deployment benchmark n=10 yang lama — semuanya sudah
+ditinggalkan): L1 Sepolia `0x7254Baa76Dae7954e9E80F82C125f723cE99b446`,
+L2 Anvil lokal `0x5C70D782df6c3a8f8B01742fE053E4De65E8e487`, secret
+trapdoor baru (tidak dicatat di sini, throwaway). Sender/recipient pakai
+`PK_USER_A`/`PK_USER_B` yang sudah ada di `.env`.
+
+| Mode | n | avg | median | min | max | stdev | 95% CI |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Preventif | 30 | 30 224 ms | 32 689 ms | 8 772 ms | 47 018 ms | 8 462 ms | [27 065, 33 383] ms |
+| Reaktif | 30 | 2 433 ms | 4 032 ms | 27.8 ms | 4 043 ms | 1 996 ms | [1 688, 3 178] ms |
+
+Speedup avg dari n=30 ini: **~12.4×** (30224/2433) — JAUH lebih kecil dari
+~1828× di n=10 lama, dan CI-nya juga jauh lebih lebar dari yang
+diharapkan. **Alasannya sudah teridentifikasi, BUKAN silent
+discrepancy**: distribusi latency reaktif n=30 ini BIMODAL — 11 dari 30
+transfer cepat (~28-32 ms, konsisten dengan angka lama), tapi 19 dari 30
+lainnya seragam di **~4030-4043 ms**, sangat presisi/konsisten (bukan
+noise jaringan biasa, itu polanya terlalu rapi untuk random network
+jitter) — pola ini menaikkan median jadi 4032ms dan avg ke 2433ms,
+padahal MODE tercepatnya (yang mewakili jalur kritis reaktif
+sesungguhnya) masih ~30ms, konsisten dengan klaim lama.
+
+**Dugaan kuat (belum diverifikasi ke source code sesi ini — root cause
+TODO)**: sesuatu yang periodik di `PlasmaServiceUTXONguyen` — kandidat
+kuat auto-block-submission timer atau watcher poll interval — kemungkinan
+masih menyelip menunda sebagian request meski
+`service.stopAutoBlockSubmission()` dipanggil di awal script, ATAU ada
+timer lain (bukan block-submission) dengan delay tetap ~4000ms yang
+architecturally terpisah dari jalur kritis "commit spend ke accumulator"
+yang diklaim reaktif. **INI TEMUAN JUJUR YANG PERLU DITINDAKLANJUTI**,
+bukan untuk disembunyikan — kalau dikonfirmasi sebagai timer yang
+seharusnya tidak menghalangi jalur kritis, ini legitimate future-work/bug
+fix sebelum submission; kalau ternyata memang bagian inheren desain
+reaktif yang belum disadari, klaim "~1828×" di §VII perlu direvisi jadi
+lebih konservatif dan dijelaskan trade-off-nya.
+
+**Rekomendasi untuk manuskrip**: JANGAN langsung ganti angka headline
+§VII dengan angka n=30 ini sampai bimodalitasnya diinvestigasi — resiko
+melaporkan angka yang lebih pesimis dari kenyataan (karena tercampur
+artefak timer yang mestinya tidak relevan ke klaim inti). Kalau root
+cause dikonfirmasi cuma artefak lingkungan test (bukan desain), angka
+n=30 yang SUDAH DIFILTER dari artefak itu (atau re-run setelah bug
+timer-nya diperbaiki) yang seharusnya jadi headline baru + CI-nya. Sample
+size preventif (n=30, CI [27065,33383]) sendiri SUDAH lebih kuat dari
+n=10 lama dan aman dipakai apa adanya — tidak ada anomali serupa di sisi
+preventif, angkanya konsisten dengan distribusi n=10 sebelumnya.
 
 ### VII. A Second Soundness Gap: Unbound Witnesses in the Challenge Mechanism
 
@@ -537,6 +685,70 @@ empiris end-to-end kedua algoritma di atas (termasuk `ReactiveWatcher`
 membatalkan exit curang sungguhan di Sepolia asli dalam ~15 detik) — lihat
 update 9 Agustus 2026 di atas.
 
+#### VII.E — Audit sistematis: tidak ditemukan instance lain dari pola unbound-witness
+
+Per 10 Agustus 2026, mengisi TODO yang sebelumnya cuma jadi future-work
+bullet ("kami tidak mengaudit exhaustive semua fungsi lain, hanya yang
+ditemukan") — sekarang benar-benar diaudit satu per satu, semua fungsi di
+kedua remediasi yang menerima parameter proof/witness dari caller:
+
+**Jalur A (`src/RootChainUTXO.sol`)**:
+- `startExit` (baris 351): menerima `utxoId` SEKALI sebagai parameter
+  fungsi, dipakai konsisten untuk lookup storage (`utxos[utxoId]`,
+  cek `owner == msg.sender`) MAUPUN sebagai leaf yang dibuktikan
+  (`MerkleProof.verify(merkleProof, ..., utxoId)`). Tidak ada celah
+  binding — tidak ada "elemen lain" yang bisa disisipkan caller karena
+  cuma ada satu `utxoId` yang mengalir ke semua tempat.
+- `challengeExitWithSpendProof` (baris 458): **sudah diperbaiki** (temuan
+  VII inti) — leaf yang diverifikasi adalah `keccak256(exit.utxoId,
+  "SPENT")`, diturunkan dari `exit` storage (trusted), bukan dari
+  parameter `spendingTxHash` yang caller-supplied (itu cuma dicatat di
+  event, bobot verifikasi nol).
+- `challengeExitSimple` (baris 505): tidak menerima proof sama sekali —
+  murni baca `utxo.spent` dari storage, yang hanya bisa diset lewat
+  `syncUtxoSpent`/`batchSyncUtxoSpent` (`onlyOperator`). Model
+  kepercayaannya beda (operator-trusted state), bukan proof adversarial,
+  jadi di luar kelas bug VII.
+- `submitBlock`, `syncUtxoSpent`, `batchSyncUtxoSpent`, `updateUtxoBlock`,
+  `registerExitUtxo`: semua `onlyOperator`, tidak ada permukaan serangan
+  proof-binding untuk pihak ketiga.
+
+**Jalur B (`src/RootChainUTXONguyen.sol`)**: struktur identik —
+`startExit` (baris 297) aman dengan alasan sama seperti Jalur A,
+`challengeExitWithSpendProof` (baris 383) sudah pakai `spentTag =
+keccak256(exit.utxoId, "SPENT")` yang sama (bukan `spendingTxHash`
+caller-supplied), `challengeExitSimple` dan `registerTransferUtxo` tidak
+menerima proof caller-supplied yang relevan.
+
+**Jalur signature-based di L2** (`PlasmaChainUTXO*.sol` — `transferUtxo`,
+`requestWithdrawal`, `aggregateForWithdrawal`): pola otorisasinya beda
+sama sekali (ECDSA signature via `_verifyAuth`/`verifySignature`, bukan
+accumulator/Merkle membership), tapi diperiksa juga untuk kelas bug
+serupa ("apakah pesan yang ditandatangani benar-benar terikat ke klaim
+spesifik?"). Hasilnya terikat dengan benar: `txHash`/`messageHash` yang
+ditandatangani selalu mencakup seluruh konten transaksi yang relevan
+(input UTXO ids, output owners/amounts, nonce per-user) dan diverifikasi
+terhadap `sender` yang diturunkan dari `utxo.owner` di storage (trusted),
+bukan dari alamat yang caller klaim sendiri. Tidak ditemukan pola
+unbound-witness yang sama di sini.
+
+**Kesimpulan untuk paper**: audit sistematis SELESAI (bukan lagi cuma
+"future work" yang belum dikerjakan) — cakupannya semua fungsi
+proof/witness-consuming di kedua remediasi L1, plus jalur signature-based
+L2 sebagai pembanding kelas bug yang sama. Hasilnya: fix VII di
+`challengeExitWithSpendProof` adalah SATU-SATUNYA instance pola
+unbound-witness yang ada di codebase saat ini di kedua remediasi — bukan
+cuma "yang paling gampang ditemukan". Ini upgrade dari klaim negatif tak
+terverifikasi (Section VIII lama: "kami tidak audit exhaustive") menjadi
+klaim negatif yang terverifikasi dan reproducible (baris kode spesifik
+dicatat di atas, siapapun bisa cek ulang). **TODO**: pertimbangkan
+menambah 1-2 regression test eksplisit yang menegaskan `startExit` DAN
+`challengeExitSimple` tetap reject kalau caller mencoba menyisipkan
+`utxoId`/leaf yang tidak cocok dengan exit yang di-reference (saat ini
+soundness-nya "by construction" dari baca kode, belum ada test yang
+secara eksplisit mendemonstrasikan robustness ini seperti test regresi
+VII yang sudah ada untuk `challengeExitWithSpendProof`).
+
 ### VIII. Threats to Validity / Limitations
 - Benchmark gas/proof-size di `forge test` lokal (bukan mainnet), meski
   ini standar di literatur serupa.
@@ -561,6 +773,16 @@ update 9 Agustus 2026 di atas.
 - Trapdoor `s` dipegang satu operator tunggal (bukan multi-party/threshold
   setup) — perlu disebut eksplisit sebagai simplifikasi, bukan
   diklaim sebagai desain produksi final.
+- **[SUDAH diaudit per 10 Agustus 2026 — lihat VII.E]** Manuskrip saat ini
+  (paragraf "Threats to Validity" di `docs/IJIES_Format.docx`) masih
+  bilang "we did not exhaustively audit every other function... only the
+  one we found" — kalimat ini sudah TIDAK akurat lagi dan perlu direvisi
+  saat update manuskrip berikutnya. Audit sistematis semua fungsi
+  proof/witness-consuming di kedua remediasi (plus jalur signature-based
+  L2 sebagai pembanding) sudah dilakukan, hasilnya: `challengeExitWithSpendProof`
+  tetap satu-satunya instance yang ditemukan, tidak ada yang lain. Ganti
+  jadi klaim positif-terverifikasi (lihat VII.E untuk detail per-fungsi),
+  bukan lagi disclaimer "belum sempat".
 
 ### IX. Conclusion & Future Work
 - Ringkas kontribusi — tekankan urutan naratifnya: accumulator vacuous →
@@ -571,11 +793,17 @@ update 9 Agustus 2026 di atas.
   Plasma-UTXO — setiap jalur yang mengonsumsi proof (termasuk yang
   reaktif/dorman) perlu diverifikasi binding-nya secara terpisah.
 - Future work konkret: (1) threshold/multi-party setup untuk trapdoor `s`,
-  (2) nonce-queue/relayer paralel untuk skalabilitas, (3) evaluasi di
-  bawah beban TPS tinggi untuk Jalur B (belum ada, beda dari Jalur A yang
-  sudah punya TPS runner), (4) audit sistematis fungsi-fungsi lain yang
-  mengonsumsi proof (bukan cuma exit path) untuk pola unbound-witness
-  serupa — motivasi langsung dari temuan section VII.
+  (2) nonce-queue/relayer paralel untuk skalabilitas, (3) run throughput
+  N-besar (100-200+) untuk Jalur B pakai `TpsTestRunner` mode `'nguyen'`
+  yang **infranya sudah ada per 10 Agustus 2026** (lihat 6.4/checklist) —
+  yang masih future work sekarang HANYA angka hasil run-nya, bukan lagi
+  "belum ada infra sama sekali" seperti versi lama item ini.
+- **[SELESAI per 10 Agustus 2026, BUKAN lagi future work]** item (4) versi
+  lama di sini ("audit sistematis fungsi-fungsi lain yang mengonsumsi
+  proof untuk pola unbound-witness serupa") sudah dikerjakan — lihat
+  VII.E. Hapus dari daftar future work di manuskrip final; pindahkan
+  hasilnya (negatif-terverifikasi: tidak ada instance lain) ke narasi
+  VII/VIII sebagai kontribusi tambahan, bukan gap yang masih terbuka.
 
 ### Conflicts of Interest *(wajib, format IJIES)*
 - Draft: "The authors declare no conflict of interest." — isi ulang kalau
@@ -594,6 +822,44 @@ update 9 Agustus 2026 di atas.
 
 ## 5. Hal yang Perlu Diverifikasi/Dilengkapi Sebelum Submission
 
+- [x] Sample size latency dinaikkan n=10→n=30 + 95% CI per 11 Agustus 2026
+      (lihat 6.5) — preventif BERSIH dan siap dikutip (CI [27065,33383]ms,
+      konsisten dengan n=10 lama). **[ ] TODO kritis SEBELUM headline
+      §VII diganti**: reaktif n=30 menunjukkan pola bimodal aneh (19/30
+      transfer kena delay seragam ~4030-4043ms, root cause belum
+      ditemukan — bukan block-time Anvil, bukan auto-block-submission
+      interval yang jelas, perlu instrumentasi lebih dalam). JANGAN pakai
+      angka avg/median reaktif n=30 ini sebagai headline sampai
+      diinvestigasi — angka mode-tercepatnya (~30ms, 11/30 sampel) masih
+      konsisten dengan klaim ~1828× lama.
+- [x] `TpsTestRunner.ts` diperluas dengan mode `'nguyen'` per 10 Agustus
+      2026 (lihat 6.4) — Jalur B sekarang punya infra evaluasi
+      throughput/concurrency setara Jalur A. Diverifikasi jalan end-to-end
+      di local Anvil (5/5 dan 15/15 tx sukses). **[ ] TODO terpisah**:
+      run sesungguhnya N besar (100-200+) untuk angka yang layak dikutip
+      di Table paper — smoke test 5/15 tx BUKAN pengganti itu.
+- [x] Analisis (bukan lab test — teoritis) sejauh mana model adversary
+      Tartary et al. [4] relevan ke deployment ini, per 10 Agustus 2026 —
+      lihat V.A. Kesimpulan: semua elemen yang di-accumulate adalah
+      keluaran `keccak256` dari field transaksi (deposit UTXO ID,
+      transfer output UTXO ID, spend tag), bukan scalar mentah pilihan
+      caller — argumen mitigasi informal ("hash-before-accumulate"),
+      BUKAN bukti formal collision-resistance di bawah model Tartary.
+      Manuskrip perlu ditambah paragraf pendek ini di penutup Section V
+      + Threats to Validity, bukan cuma disclaimer satu kalimat seperti
+      sekarang.
+- [x] Audit sistematis semua fungsi proof/witness-consuming di kedua
+      remediasi (plus jalur signature-based L2 sebagai pembanding)
+      dilakukan per 10 Agustus 2026 — lihat VII.E. Hasil: tidak ada
+      instance lain dari pola unbound-witness selain
+      `challengeExitWithSpendProof` (yang sudah diperbaiki). Mengubah
+      status dari "future work belum dikerjakan" jadi klaim
+      negatif-terverifikasi — manuskrip (Threats to Validity + Future
+      Work) perlu direvisi supaya tidak lagi bilang "we did not
+      exhaustively audit". **TODO turunan**: pertimbangkan tambah
+      regression test eksplisit untuk `startExit`/`challengeExitSimple`
+      (saat ini soundness-nya "by construction", belum ada test yang
+      mendemonstrasikan secara eksplisit).
 - [x] PoC forge test untuk klaim Section III (`test/ECCAccumulator.t.sol`,
       3 test termasuk 1 fuzz 256-run) ditulis per 9 Agustus 2026 — sebelumnya
       klaim "`w' = A - e'*G` selalu lolos verify" cuma ada di bukti aljabar

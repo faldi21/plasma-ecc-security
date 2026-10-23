@@ -9,24 +9,24 @@ import {
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { envConfig } from '../config/env.js'
-import { plasmaChainUtxoAbi as plasmaChainUtxoAbiEcc, plasmaChainUtxoMerkleAbi } from '../config/abis.js'
+import { plasmaChainUtxoAbi as plasmaChainUtxoAbiEcc, plasmaChainUtxoMerkleAbi, plasmaChainUtxoNguyenAbi } from '../config/abis.js'
 import crypto from 'crypto'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { dirname, resolve } from 'path'
 
 const UTXO_CREATED_TOPIC = '0x59dce56783317e2c8db67ecf2d03e2a49b44fb6972bbed9557631a9b96a27547'
 
-export type AccumulatorMode = 'ecc' | 'merkle'
+export type AccumulatorMode = 'ecc' | 'merkle' | 'nguyen'
 
 export interface TpsTestConfig {
   totalTransactions: number
   concurrency: number
   amountPerTx: string
-  batchSize?: number          // sub-ops per tx; 1 = single transferUtxo, >1 = transferUtxoBatch
+  batchSize?: number          // sub-ops per tx; 1 = single transferUtxo, >1 = transferUtxoBatch (unsupported in 'nguyen' mode — see PlasmaChainUTXONguyen.sol, no transferUtxoBatch/createDepositUtxoBatch/createBlockChunked)
   createBlockEvery?: number   // call createBlock after every N successful sub-ops (0 = never, default)
   revertAfter?: boolean       // if true, evm_revert Anvil state after test (Anvil only) for clean benchmarks
-  flushPendingChunkSize?: number  // if > 0, drain pendingUtxos via createBlockChunked at end (per-call ops)
-  mode?: AccumulatorMode      // 'ecc' (default) or 'merkle' — selects which contract to benchmark
+  flushPendingChunkSize?: number  // if > 0, drain pendingUtxos via createBlockChunked at end (per-call ops) — unsupported in 'nguyen' mode
+  mode?: AccumulatorMode      // 'ecc' (default), 'merkle', or 'nguyen' — selects which contract to benchmark
 }
 
 export interface TpsTestStatus {
@@ -178,18 +178,41 @@ class TpsTestRunner {
     const amountPerTx = parseEther(config.amountPerTx)
     const l2Url = envConfig.L2_RPC_URL || 'http://localhost:8545'
     const mode: AccumulatorMode = config.mode || 'ecc'
+    const batchSize = Math.max(1, config.batchSize || 1)
+    if (mode === 'nguyen' && batchSize > 1) {
+      throw new Error(
+        "Mode 'nguyen' does not support batch transfers — PlasmaChainUTXONguyen.sol has no " +
+        'transferUtxoBatch/createDepositUtxoBatch. Use batchSize=1 (or omit it).'
+      )
+    }
+    if (mode === 'nguyen' && config.flushPendingChunkSize) {
+      throw new Error(
+        "Mode 'nguyen' does not support flushPendingChunkSize — PlasmaChainUTXONguyen.sol has no createBlockChunked."
+      )
+    }
     const plasmaChainAddr = (
       mode === 'merkle'
         ? envConfig.PLASMA_CHAIN_UTXO_MERKLE_ADDRESS
+        : mode === 'nguyen'
+        ? envConfig.PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS
         : envConfig.PLASMA_CHAIN_UTXO_ADDRESS
     ) as Address
     if (!plasmaChainAddr) {
-      throw new Error(`Contract address not configured for mode '${mode}'. Check .env for ${
-        mode === 'merkle' ? 'PLASMA_CHAIN_UTXO_MERKLE_ADDRESS' : 'PLASMA_CHAIN_UTXO_ADDRESS'
-      }`)
+      const envVar = mode === 'merkle'
+        ? 'PLASMA_CHAIN_UTXO_MERKLE_ADDRESS'
+        : mode === 'nguyen'
+        ? 'PLASMA_CHAIN_UTXO_NGUYEN_ADDRESS'
+        : 'PLASMA_CHAIN_UTXO_ADDRESS'
+      throw new Error(`Contract address not configured for mode '${mode}'. Check .env for ${envVar}`)
     }
-    const plasmaChainUtxoAbi = mode === 'merkle' ? plasmaChainUtxoMerkleAbi : plasmaChainUtxoAbiEcc
-    const tokenAddr = envConfig.L2_PLASMA_TOKEN_ADDRESS as Address
+    const plasmaChainUtxoAbi = mode === 'merkle'
+      ? plasmaChainUtxoMerkleAbi
+      : mode === 'nguyen'
+      ? plasmaChainUtxoNguyenAbi
+      : plasmaChainUtxoAbiEcc
+    const tokenAddr = (mode === 'nguyen'
+      ? envConfig.PLASMA_TOKEN_ADDRESS_NGUYEN
+      : envConfig.L2_PLASMA_TOKEN_ADDRESS) as Address
     console.log(`[TpsTest] Mode: ${mode.toUpperCase()}, contract: ${plasmaChainAddr}`)
 
     const l2Chain = {
@@ -236,7 +259,6 @@ class TpsTestRunner {
     const operatorAccount = privateKeyToAccount(envConfig.L2_OPERATOR_PRIVATE_KEY)
     const operatorClient = createWalletClient({ account: operatorAccount, chain: l2Chain, transport: http(l2Url) })
 
-    const batchSize = Math.max(1, config.batchSize || 1)
     const useBatch = batchSize > 1
 
     // Fund all test accounts

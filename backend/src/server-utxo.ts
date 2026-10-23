@@ -753,8 +753,15 @@ app.post('/api/test/tps/start', async (req: Request, res: Response) => {
       });
     }
 
-    if (mode && mode !== 'ecc' && mode !== 'merkle') {
-      return res.status(400).json({ success: false, error: "mode must be 'ecc' or 'merkle'" });
+    if (mode && mode !== 'ecc' && mode !== 'merkle' && mode !== 'nguyen') {
+      return res.status(400).json({ success: false, error: "mode must be 'ecc', 'merkle', or 'nguyen'" });
+    }
+
+    if (mode === 'nguyen' && batchSize !== undefined && batchSize > 1) {
+      return res.status(400).json({
+        success: false,
+        error: "mode 'nguyen' does not support batchSize > 1 (no transferUtxoBatch on PlasmaChainUTXONguyen.sol)",
+      });
     }
 
     const config: TpsTestConfig = { totalTransactions, concurrency, amountPerTx, batchSize, createBlockEvery, revertAfter, flushPendingChunkSize, mode };

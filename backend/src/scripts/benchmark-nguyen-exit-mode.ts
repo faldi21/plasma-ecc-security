@@ -148,17 +148,71 @@ async function main() {
 
   const sorted = [...latenciesMs].sort((a, b) => a - b);
   const sum = latenciesMs.reduce((a, b) => a + b, 0);
+  const avgMs = sum / latenciesMs.length;
+  const n = latenciesMs.length;
+  // Sample stdev (n-1 denominator) + 95% CI via t-distribution — n is small
+  // (30-50), so the normal approximation (z=1.96) understates the margin;
+  // see tCriticalValue95() below for the table/interpolation used.
+  const variance = n > 1
+    ? latenciesMs.reduce((acc, v) => acc + (v - avgMs) ** 2, 0) / (n - 1)
+    : 0;
+  const stdevMs = Math.sqrt(variance);
+  const stderrMs = n > 1 ? stdevMs / Math.sqrt(n) : 0;
+  const tCrit = tCriticalValue95(n - 1);
+  const ciMarginMs = tCrit * stderrMs;
+
   const result = {
     mode,
     count,
     latenciesMs,
     minMs: sorted[0],
     maxMs: sorted[sorted.length - 1],
-    avgMs: sum / latenciesMs.length,
+    avgMs,
     medianMs: sorted[Math.floor(sorted.length / 2)],
+    stdevMs,
+    stderrMs,
+    ci95Margin: ciMarginMs,
+    ci95Low: avgMs - ciMarginMs,
+    ci95High: avgMs + ciMarginMs,
+    tCriticalUsed: tCrit,
+    degreesOfFreedom: n - 1,
   };
   console.log(JSON.stringify(result));
   process.exit(0);
+}
+
+/**
+ * Two-tailed 95% (alpha=0.05) t critical value by degrees of freedom.
+ * Standard table for df 1-30, then sparse anchor points with linear
+ * interpolation (converges to the z=1.96 normal approximation as df grows
+ * — the gap only matters for the small-n regime this script targets).
+ */
+function tCriticalValue95(df: number): number {
+  const table: Record<number, number> = {
+    1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571,
+    6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
+    11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145, 15: 2.131,
+    16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086,
+    21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064, 25: 2.060,
+    26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045, 30: 2.042,
+    40: 2.021, 50: 2.009, 60: 2.000, 80: 1.990, 100: 1.984,
+    120: 1.980,
+  };
+  if (df <= 0) return NaN;
+  if (table[df] !== undefined) return table[df];
+  const knownDfs = Object.keys(table).map(Number).sort((a, b) => a - b);
+  if (df > knownDfs[knownDfs.length - 1]) return 1.960; // large-n normal approximation
+  let lo = knownDfs[0];
+  let hi = knownDfs[knownDfs.length - 1];
+  for (let i = 0; i < knownDfs.length - 1; i++) {
+    if (knownDfs[i] < df && df < knownDfs[i + 1]) {
+      lo = knownDfs[i];
+      hi = knownDfs[i + 1];
+      break;
+    }
+  }
+  const frac = (df - lo) / (hi - lo);
+  return table[lo] + frac * (table[hi] - table[lo]);
 }
 
 main().catch((error) => {
