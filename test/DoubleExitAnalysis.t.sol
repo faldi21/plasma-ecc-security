@@ -41,7 +41,7 @@ contract DoubleExitMerkleTest is Test {
         );
 
     function setUp() public {
-        rootChain = new RootChainUTXO(operator);
+        rootChain = new RootChainUTXO(operator, false);
         token = new PlasmaToken("Test Token", "TEST", 1_000_000 * 10 ** 18);
         token.transfer(user1, 1000 * 10 ** 18);
     }
@@ -163,9 +163,16 @@ contract DoubleExitNguyenTest is Test {
 
     function setUp() public {
         user1 = vm.addr(USER1_PK);
-        rootChain = new RootChainUTXONguyen(operator, SRS_G2_S);
         token = new PlasmaToken("Test Token", "TEST", 1_000_000 * 10 ** 18);
         token.transfer(user1, 1000 * 10 ** 18);
+    }
+
+    /// @dev TUGAS_REPO_LANJUTAN_2.md Tugas 1 added `reactiveMode` as an
+    /// immutable constructor param — each test below now deploys explicitly
+    /// with the mode it actually exercises, instead of sharing one instance
+    /// from setUp(), since the three conditions here need different modes.
+    function _deploy(bool reactive) internal returns (RootChainUTXONguyen) {
+        return new RootChainUTXONguyen(operator, SRS_G2_S, reactive);
     }
 
     function _deposit(address user, uint256 amount) internal returns (bytes32 utxoId) {
@@ -188,6 +195,7 @@ contract DoubleExitNguyenTest is Test {
     /// PlasmaServiceUTXONguyen.ts preventive branch). startExit must now see
     /// utxo.spent == true and reject the double-exit attempt outright.
     function testPreventive_SyncedSpend_RevertsAtStartExit() public {
+        rootChain = _deploy(false);
         bytes32 d = _deposit(user1, 100 * 10 ** 18);
         NguyenAccumulator.G1Point memory depositAcc = _accumulatorFor(d);
         vm.prank(operator);
@@ -211,6 +219,7 @@ contract DoubleExitNguyenTest is Test {
     /// but nothing ever calls challengeExitWithSignedSpend. Same outcome as
     /// the Merkle gate: the double-exit succeeds.
     function testReactiveWithoutWatcher_DoubleExit_Finalizes() public {
+        rootChain = _deploy(true);
         bytes32 d = _deposit(user1, 100 * 10 ** 18);
         NguyenAccumulator.G1Point memory depositAcc = _accumulatorFor(d);
         vm.prank(operator);
@@ -247,6 +256,7 @@ contract DoubleExitNguyenTest is Test {
     /// defense (see PlasmaServiceUTXONguyen.ts checkPendingChallenges,
     /// already validated end-to-end on Sepolia per prior session notes).
     function testReactiveWithWatcher_DoubleExit_RevertsAtFinalize() public {
+        rootChain = _deploy(true);
         bytes32 d = _deposit(user1, 100 * 10 ** 18);
         NguyenAccumulator.G1Point memory depositAcc = _accumulatorFor(d);
         vm.prank(operator);

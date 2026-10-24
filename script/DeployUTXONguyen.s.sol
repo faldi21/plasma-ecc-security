@@ -13,11 +13,19 @@ import "../src/libraries/NguyenAccumulator.sol";
  * (NguyenAccumulatorService) holds permanently. Run that script FIRST,
  * paste NGUYEN_SECRET_S into .env, then export the four NGUYEN_SRS_G2_*
  * values it prints before running this script.
+ *
+ * TUGAS_REPO_LANJUTAN_2.md Tugas 1: the new `reactiveMode` constructor
+ * param is read from the SAME NGUYEN_EXIT_MODE env var the backend
+ * (PlasmaServiceUTXONguyen.ts) already uses, so the deployed contract and
+ * the backend's runtime branch always agree. Defaults to "preventive" if
+ * unset, matching the backend's own default (env.ts).
  */
 contract DeployUTXONguyen is Script {
     function run() external {
         uint256 deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
         address operatorAddress = vm.envAddress("OPERATOR_ADDRESS");
+        string memory exitModeStr = vm.envOr("NGUYEN_EXIT_MODE", string("preventive"));
+        bool reactiveMode = keccak256(bytes(exitModeStr)) == keccak256(bytes("reactive"));
 
         NguyenAccumulator.G2Point memory srsG2S = NguyenAccumulator.G2Point({
             x1: vm.envUint("NGUYEN_SRS_G2_X1"),
@@ -28,10 +36,11 @@ contract DeployUTXONguyen is Script {
 
         console.log("Deployer:", vm.addr(deployerPrivateKey));
         console.log("Operator:", operatorAddress);
+        console.log("Exit mode:", exitModeStr);
 
         vm.startBroadcast(deployerPrivateKey);
 
-        RootChainUTXONguyen rootChainNguyen = new RootChainUTXONguyen(operatorAddress, srsG2S);
+        RootChainUTXONguyen rootChainNguyen = new RootChainUTXONguyen(operatorAddress, srsG2S, reactiveMode);
         console.log("RootChainUTXONguyen deployed at:", address(rootChainNguyen));
 
         vm.stopBroadcast();

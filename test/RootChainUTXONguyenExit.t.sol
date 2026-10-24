@@ -51,7 +51,7 @@ contract RootChainUTXONguyenExitTest is Test {
 
     function setUp() public {
         user1 = vm.addr(USER1_PK);
-        rootChain = new RootChainUTXONguyen(operator, SRS_G2_S);
+        rootChain = new RootChainUTXONguyen(operator, SRS_G2_S, false);
         token = new PlasmaToken("Test Token", "TEST", 1_000_000 * 10 ** 18);
         token.transfer(user1, 1000 * 10 ** 18);
     }

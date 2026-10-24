@@ -81,6 +81,17 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
     address public plasmaOperator;
     bool public isPlasmaActive;
 
+    /// @dev Locked at deploy time, per TUGAS_REPO_LANJUTAN_2.md Tugas 1.
+    /// When true, the registry-trust exit-cancellation path
+    /// (syncUtxoSpent/batchSyncUtxoSpent/challengeExitSimple) is disabled —
+    /// double-exit defense for this gate then relies entirely on
+    /// challengeExitWithSignedSpend (owner-signed spend + membership proof),
+    /// which a malicious operator cannot forge. When false (preventive),
+    /// behavior is unchanged from before this flag existed: the operator is
+    /// trusted to only call syncUtxoSpent/batchSyncUtxoSpent for genuinely
+    /// spent UTXOs, since nothing on-chain proves that claim in this mode.
+    bool public immutable reactiveMode;
+
     // ============ EVENTS ============
 
     event DepositCreated(
@@ -143,9 +154,10 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
 
     // ============ CONSTRUCTOR ============
 
-    constructor(address _operator) Ownable(msg.sender) {
+    constructor(address _operator, bool _reactiveMode) Ownable(msg.sender) {
         plasmaOperator = _operator;
         isPlasmaActive = true;
+        reactiveMode = _reactiveMode;
         accumulator.initialize();
     }
 
@@ -255,6 +267,8 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
         bytes32 utxoId,
         bytes32 spendingTxHash
     ) external onlyOperator {
+        require(!reactiveMode, "Disabled in reactive mode");
+
         UTXO storage utxo = utxos[utxoId];
         require(utxo.utxoId != bytes32(0), "UTXO does not exist");
         require(!utxo.spent, "UTXO already marked as spent");
@@ -272,6 +286,7 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
         bytes32[] calldata utxoIds,
         bytes32[] calldata spendingTxHashes
     ) external onlyOperator {
+        require(!reactiveMode, "Disabled in reactive mode");
         require(utxoIds.length == spendingTxHashes.length, "Array length mismatch");
 
         for (uint256 i = 0; i < utxoIds.length; i++) {
@@ -504,9 +519,16 @@ contract RootChainUTXO is ReentrancyGuard, Ownable {
     }
 
     /**
-     * @dev Simple challenge if operator already synced UTXO as spent
+     * @dev Simple challenge if operator already synced UTXO as spent.
+     * Disabled in reactive mode — in that mode utxo.spent can only become
+     * true through challengeExitWithSignedSpend's verified signature +
+     * membership check, so there is nothing left for this function to add,
+     * and keeping it open would let an operator who maliciously set
+     * utxo.spent via a (disabled) sync path cancel an honest exit anyway.
      */
     function challengeExitSimple(bytes32 exitId) external {
+        require(!reactiveMode, "Disabled in reactive mode");
+
         Exit storage exit = exits[exitId];
         UTXO storage utxo = utxos[exit.utxoId];
 

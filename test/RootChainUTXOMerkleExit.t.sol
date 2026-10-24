@@ -29,7 +29,7 @@ contract RootChainUTXOMerkleExitTest is Test {
     uint256 internal constant P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F;
 
     function setUp() public {
-        rootChain = new RootChainUTXO(operator);
+        rootChain = new RootChainUTXO(operator, false);
         token = new PlasmaToken("Test Token", "TEST", 1_000_000 * 10 ** 18);
         token.transfer(user1, 1000 * 10 ** 18);
     }

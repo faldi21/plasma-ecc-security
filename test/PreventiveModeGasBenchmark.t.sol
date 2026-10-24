@@ -34,7 +34,7 @@ contract PreventiveModeGasBenchmarkNguyenTest is Test {
     );
 
     function setUp() public {
-        rootChain = new RootChainUTXONguyen(operator, SRS_G2_S);
+        rootChain = new RootChainUTXONguyen(operator, SRS_G2_S, false);
         token = new PlasmaToken("Test Token", "TEST", 1_000_000 * 10 ** 18);
         token.transfer(user1, 1000 * 10 ** 18);
     }
@@ -136,7 +136,7 @@ contract PreventiveModeGasBenchmarkMerkleTest is Test {
     address public user1 = address(0x2);
 
     function setUp() public {
-        rootChain = new RootChainUTXO(operator);
+        rootChain = new RootChainUTXO(operator, false);
         token = new PlasmaToken("Test Token", "TEST", 1_000_000 * 10 ** 18);
         token.transfer(user1, 1000 * 10 ** 18);
     }

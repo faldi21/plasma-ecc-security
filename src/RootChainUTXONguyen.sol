@@ -92,6 +92,14 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
     address public plasmaOperator;
     bool public isPlasmaActive;
 
+    /// @dev Locked at deploy time, per TUGAS_REPO_LANJUTAN_2.md Tugas 1 —
+    /// see RootChainUTXO.sol's identical flag for the full rationale. When
+    /// true, syncUtxoSpent and challengeExitSimple (the registry-trust
+    /// path) are disabled; double-exit defense relies entirely on
+    /// challengeExitWithSignedSpend. When false (preventive), behavior is
+    /// unchanged: the operator is trusted to call syncUtxoSpent honestly.
+    bool public immutable reactiveMode;
+
     // ============ EVENTS ============
 
     event DepositCreated(
@@ -157,11 +165,14 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
      * @param _srsG2S The public setup parameter s*G2, computed off-chain by
      * the operator once (using an audited BN254 library) after generating
      * and permanently retaining the secret trapdoor `s`.
+     * @param _reactiveMode See the `reactiveMode` field docs above. Locked
+     * for the lifetime of this deployment.
      */
-    constructor(address _operator, NguyenAccumulator.G2Point memory _srsG2S) Ownable(msg.sender) {
+    constructor(address _operator, NguyenAccumulator.G2Point memory _srsG2S, bool _reactiveMode) Ownable(msg.sender) {
         plasmaOperator = _operator;
         isPlasmaActive = true;
         srsG2S = _srsG2S;
+        reactiveMode = _reactiveMode;
     }
 
     // ============ DEPOSIT FUNCTIONS ============
@@ -247,6 +258,8 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
         bytes32 utxoId,
         bytes32 spendingTxHash
     ) external onlyOperator {
+        require(!reactiveMode, "Disabled in reactive mode");
+
         UTXO storage utxo = utxos[utxoId];
         require(utxo.utxoId != bytes32(0), "UTXO does not exist");
         require(!utxo.spent, "UTXO already marked as spent");
@@ -444,8 +457,12 @@ contract RootChainUTXONguyen is ReentrancyGuard, Ownable {
 
     /**
      * @dev Simple challenge if operator already synced UTXO as spent.
+     * Disabled in reactive mode — see RootChainUTXO.challengeExitSimple for
+     * the rationale (identical here).
      */
     function challengeExitSimple(bytes32 exitId) external {
+        require(!reactiveMode, "Disabled in reactive mode");
+
         Exit storage exit = exits[exitId];
         UTXO storage utxo = utxos[exit.utxoId];
 

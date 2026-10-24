@@ -6,18 +6,29 @@ import "../src/RootChainUTXO.sol";
 import "../src/PlasmaChainUTXO.sol";
 
 contract DeployUTXO is Script {
+    /// @dev MERKLE_EXIT_MODE mirrors NGUYEN_EXIT_MODE's convention
+    /// (DeployUTXONguyen.s.sol) for TUGAS_REPO_LANJUTAN_2.md Tugas 1's new
+    /// `reactiveMode` constructor param. No Jalur A watcher exists yet
+    /// (PlasmaServiceUTXO.ts never calls syncUtxoSpent per transfer — see
+    /// PreventiveModeGasBenchmark.t.sol's docstring), so reactive mode here
+    /// only closes the operator-malice registry path; it does not add
+    /// active double-exit defense the way Jalur B's watcher does. Defaults
+    /// to "preventive" (unchanged behavior) if unset.
     function run() external {
         // Get private keys from environment
         uint256 deployerPrivateKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
         address operatorAddress = vm.envAddress("OPERATOR_ADDRESS");
+        string memory exitModeStr = vm.envOr("MERKLE_EXIT_MODE", string("preventive"));
+        bool reactiveMode = keccak256(bytes(exitModeStr)) == keccak256(bytes("reactive"));
 
         console.log("Deployer:", vm.addr(deployerPrivateKey));
         console.log("Operator:", operatorAddress);
+        console.log("Exit mode:", exitModeStr);
 
         vm.startBroadcast(deployerPrivateKey);
 
         // Deploy RootChainUTXO (for L1 - Sepolia)
-        RootChainUTXO rootChain = new RootChainUTXO(operatorAddress);
+        RootChainUTXO rootChain = new RootChainUTXO(operatorAddress, reactiveMode);
         console.log("RootChainUTXO deployed at:", address(rootChain));
 
         vm.stopBroadcast();

@@ -16,7 +16,7 @@ import "../src/libraries/NguyenAccumulator.sol";
  */
 contract LegacyChallengeSelectorRemovedTest is Test {
     function testMerkle_OldChallengeSelectorRevertsOnProduction() public {
-        RootChainUTXO rootChain = new RootChainUTXO(address(0x1));
+        RootChainUTXO rootChain = new RootChainUTXO(address(0x1), false);
 
         bytes32[] memory emptyProof = new bytes32[](0);
         bytes memory data = abi.encodeWithSignature(
@@ -34,7 +34,7 @@ contract LegacyChallengeSelectorRemovedTest is Test {
 
     function testNguyen_OldChallengeSelectorRevertsOnProduction() public {
         NguyenAccumulator.G2Point memory srs = NguyenAccumulator.G2Point(1, 2, 3, 4);
-        RootChainUTXONguyen rootChain = new RootChainUTXONguyen(address(0x1), srs);
+        RootChainUTXONguyen rootChain = new RootChainUTXONguyen(address(0x1), srs, false);
 
         bytes memory data = abi.encodeWithSignature(
             "challengeExitWithSpendProof(bytes32,bytes32,uint256,(uint256,uint256))",

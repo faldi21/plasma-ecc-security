@@ -50,7 +50,7 @@ abstract contract RootChainUTXONguyenThresholdWitnessBase is Test {
     uint256 constant X2 = 54321;
 
     function _setUpWith(NguyenAccumulator.G2Point memory srsG2S) internal {
-        rootChain = new RootChainUTXONguyen(operator, srsG2S);
+        rootChain = new RootChainUTXONguyen(operator, srsG2S, false);
         token = new PlasmaToken("Test Token", "TEST", 1_000_000 * 10 ** 18);
         token.transfer(user1, 1000 * 10 ** 18);
     }

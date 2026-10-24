@@ -27,7 +27,7 @@ import "../../src/libraries/NguyenAccumulator.sol";
  * reach the same `exit.challenged = true` state.
  */
 contract RootChainUTXOLegacyChallenge is RootChainUTXO {
-    constructor(address _operator) RootChainUTXO(_operator) {}
+    constructor(address _operator) RootChainUTXO(_operator, false) {}
 
     /// @dev Verbatim copy of the function removed from RootChainUTXO.sol —
     /// see git history (pre-Tugas-1) for the original location/docs.
@@ -70,7 +70,7 @@ contract RootChainUTXOLegacyChallenge is RootChainUTXO {
 /// @dev Verbatim copy of the function removed from RootChainUTXONguyen.sol.
 contract RootChainUTXONguyenLegacyChallenge is RootChainUTXONguyen {
     constructor(address _operator, NguyenAccumulator.G2Point memory _srsG2S)
-        RootChainUTXONguyen(_operator, _srsG2S)
+        RootChainUTXONguyen(_operator, _srsG2S, false)
     {}
 
     function challengeExitWithSpendProof(
