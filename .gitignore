@@ -20,6 +20,9 @@ docs/
 *.md
 !README.md
 
+# Manuscript PDF (kept out of code repo)
+JCCE_manuscript.pdf
+
 # Lockfiles & local config at root level
 foundry.lock
 remappings.txt
